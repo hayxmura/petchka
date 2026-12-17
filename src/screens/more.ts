@@ -12,8 +12,8 @@ import {
 } from '../settings';
 import { parseSeedCsv } from '../csvImport';
 import { indexedDbOutbox } from '../db';
-import { enqueueAppend } from '../queue';
-import { buildAppendRequest } from '../api';
+import { enqueueUpdate } from '../queue';
+import { buildUpdateRequest } from '../api';
 import seedCsv from '../../events_seed.csv?raw';
 
 export const title = 'その他';
@@ -175,9 +175,10 @@ function seedImportCard(): HTMLElement {
 
     const stamp = nowStamp();
 
-    // 33件を1件ずつ送ると時間がかかりすぎるので、まず1回のリクエストでまとめて送る。
+    // updateにすると、既にある行（idが同じ）は中身ごと上書きされる。
+    // 初回の取り込みが壊れていても、もう一度押せば正しい値に直せるようにするため。
     say(`${events.length}件を送っています…`, true);
-    const result = await send(buildAppendRequest(conn, events));
+    const result = await send(buildUpdateRequest(conn, events));
 
     window.localStorage.setItem(SEED_IMPORTED_KEY, stamp);
     status.textContent = `取り込み済み（${stamp}）`;
@@ -190,7 +191,7 @@ function seedImportCard(): HTMLElement {
       // 送れなかった分は、端末の送信待ちキューに積んでおく（次につながったときに自動で再送される）。
       const outbox = indexedDbOutbox();
       for (const ev of events) {
-        await enqueueAppend(outbox, ev, () => new Date().toISOString());
+        await enqueueUpdate(outbox, ev, () => new Date().toISOString());
       }
       say(`端末には保存しました（${result.message}）。つながったら自動で送ります。`, true);
     }
