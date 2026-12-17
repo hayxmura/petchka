@@ -60,6 +60,7 @@ export function render(): HTMLElement {
   const container = el('div', { class: 'body' });
   let settings = readCachedSettings(window.localStorage);
   let allEvents: PetchkaEvent[] = [];
+  let lastSyncError: string | undefined;
 
   async function loadEvents(): Promise<void> {
     const queueItems = await outbox.all();
@@ -67,16 +68,25 @@ export function render(): HTMLElement {
     allEvents = mergeWithQueue(cached, queueItems);
 
     const result = await send(buildListRequest(conn));
-    if (result.ok && typeof result.data === 'object' && result.data !== null) {
-      const data = result.data as { header?: unknown; rows?: unknown };
-      if (Array.isArray(data.header) && Array.isArray(data.rows)) {
-        const header = data.header as string[];
-        const rows = data.rows as (string | number)[][];
-        const fetched = rows.map((r) => rowToEvent(header, r)).filter((e): e is PetchkaEvent => e !== null);
-        writeEventsCache(window.localStorage, fetched);
-        allEvents = mergeWithQueue(fetched, await outbox.all());
-      }
+    if (!result.ok) {
+      lastSyncError = result.message;
+      return;
     }
+    if (typeof result.data !== 'object' || result.data === null) {
+      lastSyncError = '窓口からの返事の形が読めませんでした。';
+      return;
+    }
+    const data = result.data as { header?: unknown; rows?: unknown };
+    if (!Array.isArray(data.header) || !Array.isArray(data.rows)) {
+      lastSyncError = '窓口からの返事の形が読めませんでした。';
+      return;
+    }
+    const header = data.header as string[];
+    const rows = data.rows as (string | number)[][];
+    const fetched = rows.map((r) => rowToEvent(header, r)).filter((e): e is PetchkaEvent => e !== null);
+    writeEventsCache(window.localStorage, fetched);
+    allEvents = mergeWithQueue(fetched, await outbox.all());
+    lastSyncError = undefined;
   }
 
   function dayCard(group: DayGroup): HTMLElement {
@@ -134,6 +144,14 @@ export function render(): HTMLElement {
 
   function drawList(): void {
     clear(container);
+    if (lastSyncError) {
+      container.append(
+        el('div', {
+          class: 'msg ng',
+          text: `最新の記録を取得できませんでした：${lastSyncError}（表示は前回つながったときの分です）`,
+        }),
+      );
+    }
     const groups = groupByDay(allEvents);
     if (groups.length === 0) {
       container.append(el('div', { class: 'todo', text: 'まだ記録がありません。' }));
