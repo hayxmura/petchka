@@ -87,6 +87,26 @@ function tabName_(req) {
   return TABS[name];
 }
 
+// 日時らしい文字列は、スプレッドシートが黙って日付型に変換してしまうことがある。
+// それを防ぐため、書き込み前にこれらの列を「書式なしテキスト」にしておく。
+var DATE_LIKE_COLUMNS = ['日時', '入力日時', '更新日時'];
+function markDateColumnsPlainText_(sh, head, startRow, numRows) {
+  for (var i = 0; i < DATE_LIKE_COLUMNS.length; i++) {
+    var col = head[DATE_LIKE_COLUMNS[i]];
+    if (col !== undefined) {
+      sh.getRange(startRow, col + 1, numRows, 1).setNumberFormat('@');
+    }
+  }
+}
+
+// 既に日付型として保存されてしまっているセルを読むときは、JSTの文字列に戻す。
+function cellToPlain_(value) {
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    return Utilities.formatDate(value, 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+  }
+  return value;
+}
+
 /** 追記。同じidが既にあれば足さない（圏外からの再送で増えないように）。 */
 function doAppend_(req) {
   var sh = sheet_(tabName_(req));
@@ -117,7 +137,9 @@ function doAppend_(req) {
   }
 
   if (toWrite.length) {
-    sh.getRange(sh.getLastRow() + 1, 1, toWrite.length, toWrite[0].length).setValues(toWrite);
+    var appendStart = sh.getLastRow() + 1;
+    markDateColumnsPlainText_(sh, head, appendStart, toWrite.length);
+    sh.getRange(appendStart, 1, toWrite.length, toWrite[0].length).setValues(toWrite);
   }
   return ok_({ added: added, skipped: skipped });
 }
@@ -140,6 +162,7 @@ function doUpdate_(req) {
     if (head['更新日時'] !== undefined) row[head['更新日時']] = now;
     var id = String(row[idCol] || '').trim();
     if (id !== '' && known[id]) {
+      markDateColumnsPlainText_(sh, head, known[id], 1);
       sh.getRange(known[id], 1, 1, row.length).setValues([row]);
       updated++;
     } else {
@@ -147,7 +170,9 @@ function doUpdate_(req) {
     }
   }
   if (appended.length) {
-    sh.getRange(sh.getLastRow() + 1, 1, appended.length, appended[0].length).setValues(appended);
+    var updateAppendStart = sh.getLastRow() + 1;
+    markDateColumnsPlainText_(sh, head, updateAppendStart, appended.length);
+    sh.getRange(updateAppendStart, 1, appended.length, appended[0].length).setValues(appended);
   }
   return ok_({ updated: updated, added: appended.length });
 }
@@ -185,6 +210,7 @@ function doPing_() {
   if (head['メモ'] !== undefined) row[head['メモ']] = '接続の確認（すぐ消えます）';
 
   var at = sh.getLastRow() + 1;
+  markDateColumnsPlainText_(sh, head, at, 1);
   sh.getRange(at, 1, 1, width).setValues([row]);
   SpreadsheetApp.flush();
   sh.deleteRow(at);
@@ -199,7 +225,10 @@ function doList_(req) {
   if (last < 1 || width < 1) return ok_({ header: [], rows: [] });
   var values = sh.getRange(1, 1, last, width).getValues();
   var header = values.shift();
-  return ok_({ header: header, rows: values });
+  var rows = values.map(function (row) {
+    return row.map(cellToPlain_);
+  });
+  return ok_({ header: header, rows: rows });
 }
 
 /** settings をキーと値の組で返す。 */

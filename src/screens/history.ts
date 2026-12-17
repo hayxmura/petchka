@@ -98,7 +98,11 @@ export function render(): HTMLElement {
             'display:flex;gap:12px;min-height:56px;padding:8px 0;border-top:1px solid var(--border);align-items:flex-start;cursor:pointer',
         },
         [
-          el('div', { text: time, style: 'flex:none;width:48px;font-size:15px;font-weight:700;padding-top:2px' }),
+          el('div', {
+            text: time,
+            style:
+              'flex:none;width:48px;font-size:15px;font-weight:700;padding-top:2px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis',
+          }),
           el('div', { style: 'flex:1;min-width:0' }, [
             el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, [
               kindChip(ev.kind),
