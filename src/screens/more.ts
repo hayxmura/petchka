@@ -10,8 +10,19 @@ import {
   saveConn,
   type Conn,
 } from '../settings';
+import { parseSeedCsv } from '../csvImport';
+import { indexedDbOutbox } from '../db';
+import { enqueueAppend, flushQueue } from '../queue';
+import seedCsv from '../../events_seed.csv?raw';
 
 export const title = 'その他';
+
+const SEED_IMPORTED_KEY = 'petchka.seedImported.v1';
+
+function nowStamp(d: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 
 /** 段階Nで作る行（画面案のとおり並べておく）。 */
 function laterRow(name: string, detail: string, stage: string): HTMLElement {
@@ -128,9 +139,75 @@ function connForm(): HTMLElement {
   ]);
 }
 
+function seedImportCard(): HTMLElement {
+  const importedAt = window.localStorage.getItem(SEED_IMPORTED_KEY);
+
+  const msg = el('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const say = (text: string, ok: boolean) => {
+    msg.className = `msg ${ok ? 'ok' : 'ng'}`;
+    msg.textContent = text;
+  };
+
+  const status = el('p', {
+    text: importedAt ? `取り込み済み（${importedAt}）` : '未実施',
+    style: `margin-top:6px;color:${importedAt ? 'var(--accent)' : 'var(--muted)'}`,
+  });
+
+  const importButton = el('button', { type: 'button', text: importedAt ? 'もう一度取り込む' : '取り込む' });
+
+  importButton.addEventListener('click', async () => {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) {
+      say('先に接続設定をすませてください。', false);
+      return;
+    }
+
+    importButton.disabled = true;
+    say('読み込んでいます…', true);
+
+    const { events, errors } = parseSeedCsv(seedCsv, nowStamp());
+    if (errors.length > 0) {
+      say(`読めない行が${errors.length}件ありました：\n${errors.map((e) => `${e.line}行目 ${e.reason}`).join('\n')}`, false);
+      importButton.disabled = false;
+      return;
+    }
+
+    const outbox = indexedDbOutbox();
+    for (const ev of events) {
+      await enqueueAppend(outbox, ev, () => new Date().toISOString());
+    }
+
+    const stamp = nowStamp();
+    window.localStorage.setItem(SEED_IMPORTED_KEY, stamp);
+    status.textContent = `取り込み済み（${stamp}）`;
+    status.style.color = 'var(--accent)';
+    importButton.textContent = 'もう一度取り込む';
+
+    const flush = await flushQueue(outbox, conn, (req) => send(req));
+    if (flush.remaining === 0) {
+      say(`${events.length}件を送りました。履歴タブで確認してください。`, true);
+    } else {
+      say(
+        `端末には保存しました（圏外のため未送信：あと${flush.remaining}件。つながったら自動で送ります）。`,
+        true,
+      );
+    }
+    importButton.disabled = false;
+  });
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: '過去の記録を取り込む（12/8〜12/16）' }),
+    el('p', { text: 'events_seed.csv の記録を events に1回だけ取り込みます。もう一度押しても増えません。' }),
+    status,
+    el('div', { class: 'row', style: 'margin-top:12px' }, [importButton]),
+    msg,
+  ]);
+}
+
 export function render(): HTMLElement {
   return el('div', { class: 'body' }, [
     connForm(),
+    seedImportCard(),
     laterRow('SwitchBotのCSVを取り込む', '①〜④と壁のロガーを同じ入口で。', '段階3で作ります'),
     laterRow('含水率を記録', '樹種・％・メモ。割った断面の中央で測る（20%以下が目安）。', '段階6で作ります'),
     laterRow('壁ロガーの補正', 'ロガーの値と放射温度計の値を並べて、補正式を作る。', '段階4で作ります'),
