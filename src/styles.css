@@ -86,8 +86,14 @@ body { overscroll-behavior-y: none; }
 label.field { display: block; margin-top: 12px; }
 label.field:first-of-type { margin-top: 0; }
 label.field .name { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
-input[type="text"], input[type="url"], input[type="password"] {
+input[type="text"],
+input[type="url"],
+input[type="password"],
+input[type="date"],
+input[type="time"],
+input[type="number"] {
   width: 100%;
+  min-width: 0;
   min-height: var(--tap);
   padding: 10px 12px;
   font-size: 16px; /* 16px未満だとiPhoneで拡大される */
@@ -96,6 +102,12 @@ input[type="text"], input[type="url"], input[type="password"] {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  color-scheme: dark; /* iOSのカレンダー・時計のピッカーも暗い配色に合わせる */
+}
+
+textarea {
+  width: 100%;
+  min-width: 0;
 }
 input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 
@@ -117,7 +129,7 @@ button.quiet { font-weight: 500; color: var(--muted); }
 button:disabled { opacity: .5; }
 
 .row { display: flex; gap: var(--gap); flex-wrap: wrap; }
-.row > button { flex: 1; min-width: 120px; }
+.row > button, .row > input { flex: 1; min-width: 120px; }
 
 /* 知らせ */
 .msg { margin-top: 12px; font-size: 14px; line-height: 1.6; white-space: pre-line; }

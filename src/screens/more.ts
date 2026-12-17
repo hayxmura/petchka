@@ -12,7 +12,8 @@ import {
 } from '../settings';
 import { parseSeedCsv } from '../csvImport';
 import { indexedDbOutbox } from '../db';
-import { enqueueAppend, flushQueue } from '../queue';
+import { enqueueAppend } from '../queue';
+import { buildAppendRequest } from '../api';
 import seedCsv from '../../events_seed.csv?raw';
 
 export const title = 'その他';
@@ -172,25 +173,26 @@ function seedImportCard(): HTMLElement {
       return;
     }
 
-    const outbox = indexedDbOutbox();
-    for (const ev of events) {
-      await enqueueAppend(outbox, ev, () => new Date().toISOString());
-    }
-
     const stamp = nowStamp();
+
+    // 33件を1件ずつ送ると時間がかかりすぎるので、まず1回のリクエストでまとめて送る。
+    say(`${events.length}件を送っています…`, true);
+    const result = await send(buildAppendRequest(conn, events));
+
     window.localStorage.setItem(SEED_IMPORTED_KEY, stamp);
     status.textContent = `取り込み済み（${stamp}）`;
     status.style.color = 'var(--accent)';
     importButton.textContent = 'もう一度取り込む';
 
-    const flush = await flushQueue(outbox, conn, (req) => send(req));
-    if (flush.remaining === 0) {
+    if (result.ok) {
       say(`${events.length}件を送りました。履歴タブで確認してください。`, true);
     } else {
-      say(
-        `端末には保存しました（圏外のため未送信：あと${flush.remaining}件。つながったら自動で送ります）。`,
-        true,
-      );
+      // 送れなかった分は、端末の送信待ちキューに積んでおく（次につながったときに自動で再送される）。
+      const outbox = indexedDbOutbox();
+      for (const ev of events) {
+        await enqueueAppend(outbox, ev, () => new Date().toISOString());
+      }
+      say(`端末には保存しました（${result.message}）。つながったら自動で送ります。`, true);
     }
     importButton.disabled = false;
   });
