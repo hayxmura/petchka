@@ -86,6 +86,75 @@ export function eventToRow(ev: PetchkaEvent): (string | number)[] {
   ];
 }
 
+const TIME_ACCURACIES: TimeAccuracy[] = ['正確', '約', '未確認'];
+const WOOD_ACCURACIES: WoodAccuracy[] = ['正確', '約', '以内', '未確認'];
+const EVENT_KINDS: EventKind[] = ['点火', '追加', '燃え尽き', '壁測定', '対策', '朝チェック', 'メモ'];
+const OPENINGS: Opening[] = ['閉', '少し', '半分', 'ほぼ全開', '全開'];
+const DOOR_STATES: DoorState[] = ['閉', '開'];
+
+function str(v: unknown): string {
+  return v === undefined || v === null ? '' : String(v).trim();
+}
+function numOrUndefined(v: unknown): number | undefined {
+  const s = str(v);
+  if (s === '') return undefined;
+  const n = Number(s);
+  return Number.isNaN(n) ? undefined : n;
+}
+function oneOf<T extends string>(v: unknown, options: readonly T[]): T | undefined {
+  const s = str(v);
+  return (options as readonly string[]).includes(s) ? (s as T) : undefined;
+}
+
+/**
+ * `list`で返ってきた行（見出し名つき）を出来事に戻す。壊れた行・種別が読めない行はnullにして呼び出し側で捨てる。
+ * 列の並びは見出し名で引くので、Apps Script側の列順が変わっても壊れない。
+ */
+export function rowToEvent(header: string[], row: (string | number)[]): PetchkaEvent | null {
+  const at = (name: string): string | number | undefined => {
+    const i = header.indexOf(name);
+    return i === -1 ? undefined : row[i];
+  };
+
+  const id = str(at('id'));
+  const atStr = str(at('日時'));
+  const kind = oneOf(at('種別'), EVENT_KINDS);
+  if (id === '' || atStr === '' || kind === undefined) return null;
+
+  const burnIdRaw = str(at('焚きID'));
+  const atAccuracy = oneOf(at('時刻の確度'), TIME_ACCURACIES) ?? '未確認';
+  const woodAccuracy = oneOf(at('薪の確度'), WOOD_ACCURACIES);
+  const woodNote = str(at('内訳メモ'));
+  const air = oneOf(at('空気口'), OPENINGS);
+  const damper = oneOf(at('ダンパー'), OPENINGS);
+  const door = oneOf(at('ドア'), DOOR_STATES);
+  const memo = str(at('メモ'));
+  const rawText = str(at('音声の元テキスト'));
+  const createdAt = str(at('入力日時'));
+  const updatedAt = str(at('更新日時'));
+  const deleted = str(at('削除')) !== '';
+
+  return {
+    id,
+    burnId: burnIdRaw === '' ? undefined : burnIdRaw,
+    at: atStr,
+    atAccuracy,
+    kind,
+    wallC: numOrUndefined(at('壁℃')),
+    woodKg: numOrUndefined(at('薪kg')),
+    woodAccuracy,
+    woodNote: woodNote === '' ? undefined : woodNote,
+    air,
+    damper,
+    door,
+    memo: memo === '' ? undefined : memo,
+    rawText: rawText === '' ? undefined : rawText,
+    createdAt: createdAt === '' ? undefined : createdAt,
+    updatedAt: updatedAt === '' ? undefined : updatedAt,
+    deleted,
+  };
+}
+
 export type ApiAction = 'ping' | 'append' | 'update' | 'delete' | 'list' | 'settings';
 
 export type PostRequest = {

@@ -8,6 +8,7 @@ import {
   buildSettingsRequest,
   eventToRow,
   newId,
+  rowToEvent,
   type PetchkaEvent,
 } from './api';
 
@@ -107,5 +108,55 @@ describe('ID', () => {
   it('呼ぶたびに違う', () => {
     const ids = new Set(Array.from({ length: 100 }, () => newId()));
     expect(ids.size).toBe(100);
+  });
+});
+
+describe('rowToEvent（list の読み出し結果を戻す）', () => {
+  it('eventToRowの行を戻すと、元の出来事に一致する', () => {
+    const row = eventToRow(ignition);
+    expect(rowToEvent([...EVENT_COLUMNS], row)).toEqual({ ...ignition, deleted: false });
+  });
+
+  it('列の並びが違っても、見出し名で正しく読む', () => {
+    const header = ['削除', '種別', 'id', '日時', '時刻の確度'];
+    const row = ['', '点火', 'id-9', '2026-12-17 13:24', '約'];
+    expect(rowToEvent(header, row)).toEqual({
+      id: 'id-9',
+      burnId: undefined,
+      at: '2026-12-17 13:24',
+      atAccuracy: '約',
+      kind: '点火',
+      wallC: undefined,
+      woodKg: undefined,
+      woodAccuracy: undefined,
+      woodNote: undefined,
+      air: undefined,
+      damper: undefined,
+      door: undefined,
+      memo: undefined,
+      rawText: undefined,
+      createdAt: undefined,
+      updatedAt: undefined,
+      deleted: false,
+    });
+  });
+
+  it('idが無い、日時が無い、種別が読めない行はnull', () => {
+    const header = [...EVENT_COLUMNS];
+    expect(rowToEvent(header, eventToRow({ ...ignition, id: '' }))).toBeNull();
+    expect(rowToEvent(header, eventToRow({ ...ignition, at: '' }))).toBeNull();
+    const badKindRow = eventToRow(ignition).map((v, i) => (header[i] === '種別' ? 'よくわからない' : v));
+    expect(rowToEvent(header, badKindRow)).toBeNull();
+  });
+
+  it('削除列に何か入っていれば削除済み', () => {
+    const header = [...EVENT_COLUMNS];
+    const row = eventToRow(ignition).map((v, i) => (header[i] === '削除' ? '1' : v));
+    expect(rowToEvent(header, row)?.deleted).toBe(true);
+  });
+
+  it('時刻の確度が読めなければ未確認扱い', () => {
+    const header = ['id', '日時', '種別'];
+    expect(rowToEvent(header, ['id-1', '2026-12-17 13:24', 'メモ'])?.atAccuracy).toBe('未確認');
   });
 });
