@@ -111,7 +111,7 @@ export function render(): HTMLElement {
           el('div', {
             text: time,
             style:
-              'flex:none;width:48px;font-size:15px;font-weight:700;padding-top:2px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis',
+              'flex:none;width:56px;font-size:15px;font-weight:700;padding-top:2px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis',
           }),
           el('div', { style: 'flex:1;min-width:0' }, [
             el('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, [
