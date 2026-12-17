@@ -1,0 +1,111 @@
+import { describe, it, expect } from 'vitest';
+import {
+  EVENT_COLUMNS,
+  buildAppendRequest,
+  buildDeleteRequest,
+  buildListRequest,
+  buildPingRequest,
+  buildSettingsRequest,
+  eventToRow,
+  newId,
+  type PetchkaEvent,
+} from './api';
+
+const conn = { url: 'https://script.google.com/macros/s/AAA/exec', token: 'tok-1234', sheetId: 'SHEET-1' };
+
+const ignition: PetchkaEvent = {
+  id: 'id-1',
+  burnId: 'burn-1',
+  at: '2026-12-17 13:24',
+  atAccuracy: '正確',
+  kind: '点火',
+  wallC: 42,
+  woodKg: 6,
+  woodAccuracy: '正確',
+  woodNote: 'カラマツ4・サワラ2',
+  air: '全開',
+  damper: '全開',
+  door: '閉',
+  createdAt: '2026-12-17 13:24',
+};
+
+describe('events の列順', () => {
+  it('列の数と並びがSPEC §4 のとおり', () => {
+    expect(EVENT_COLUMNS).toEqual([
+      'id', '焚きID', '日時', '時刻の確度', '種別', '壁℃', '薪kg', '薪の確度', '内訳メモ',
+      '空気口', 'ダンパー', 'ドア', 'メモ', '音声の元テキスト', '入力日時', '更新日時', '削除',
+    ]);
+  });
+
+  it('出来事を列順に並べる', () => {
+    const row = eventToRow(ignition);
+    expect(row).toHaveLength(EVENT_COLUMNS.length);
+    expect(row).toEqual([
+      'id-1', 'burn-1', '2026-12-17 13:24', '正確', '点火', 42, 6, '正確', 'カラマツ4・サワラ2',
+      '全開', '全開', '閉', '', '', '2026-12-17 13:24', '', '',
+    ]);
+  });
+
+  it('未記録は空欄のままにする（0で埋めない）', () => {
+    const row = eventToRow({ id: 'id-2', at: '2026-12-17 20:00', atAccuracy: '未確認', kind: 'メモ' });
+    expect(row[EVENT_COLUMNS.indexOf('壁℃')]).toBe('');
+    expect(row[EVENT_COLUMNS.indexOf('薪kg')]).toBe('');
+    expect(row[EVENT_COLUMNS.indexOf('ダンパー')]).toBe('');
+  });
+
+  it('壁0℃は空欄にせず0のまま残す', () => {
+    const row = eventToRow({ id: 'id-3', at: '2026-12-17 06:00', atAccuracy: '正確', kind: '壁測定', wallC: 0 });
+    expect(row[EVENT_COLUMNS.indexOf('壁℃')]).toBe(0);
+  });
+});
+
+describe('送る形の組み立て', () => {
+  it('追記は POST、text/plain、tabとrowsを持つ', () => {
+    const req = buildAppendRequest(conn, [ignition]);
+    expect(req.url).toBe(conn.url);
+    expect(req.method).toBe('POST');
+    expect(req.contentType).toBe('text/plain;charset=utf-8');
+    expect(JSON.parse(req.body)).toEqual({
+      action: 'append',
+      tab: 'events',
+      rows: [eventToRow(ignition)],
+      token: 'tok-1234',
+      sheetId: 'SHEET-1',
+    });
+  });
+
+  it('削除はidだけを送る', () => {
+    expect(JSON.parse(buildDeleteRequest(conn, ['id-1', 'id-2']).body)).toEqual({
+      action: 'delete', tab: 'events', ids: ['id-1', 'id-2'], token: 'tok-1234', sheetId: 'SHEET-1',
+    });
+  });
+
+  it('接続の試しは行を送らない', () => {
+    expect(JSON.parse(buildPingRequest(conn).body)).toEqual({
+      action: 'ping', token: 'tok-1234', sheetId: 'SHEET-1',
+    });
+  });
+
+  it('読み出しは GET で、トークンをURLに付ける', () => {
+    const list = buildListRequest(conn);
+    expect(list.method).toBe('GET');
+    const u = new URL(list.url);
+    expect(u.searchParams.get('action')).toBe('list');
+    expect(u.searchParams.get('tab')).toBe('events');
+    expect(u.searchParams.get('token')).toBe('tok-1234');
+    expect(u.searchParams.get('sheetId')).toBe('SHEET-1');
+
+    expect(new URL(buildSettingsRequest(conn).url).searchParams.get('action')).toBe('settings');
+  });
+
+  it('トークンはURLにもbodyにも、設定された値しか入らない', () => {
+    expect(buildAppendRequest(conn, [ignition]).body).not.toContain('undefined');
+  });
+});
+
+describe('ID', () => {
+  it('呼ぶたびに違う', () => {
+    const ids = new Set(Array.from({ length: 100 }, () => newId()));
+    expect(ids.size).toBe(100);
+  });
+});

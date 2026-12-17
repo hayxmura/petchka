@@ -1,0 +1,160 @@
+/* 色と寸法はここ1か所にまとめる。画面案（ペチカ記録アプリ 画面案）から取った値。 */
+:root {
+  --bg: #1b1a18;
+  --surface: #26241f;
+  --border: #3a362f;
+  --text: #f3ede4;
+  --muted: #b9b0a3;
+  --accent: #e8743b;
+  --accent-ink: #1b1a18;
+  --accent-dim: #3a2418;
+  --nav: #201e1a;
+
+  --tap: 44px;         /* 押す部分の最小の高さ */
+  --radius: 12px;
+  --radius-sm: 8px;
+  --gap: 8px;
+  --pad: 16px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+body { overscroll-behavior-y: none; }
+
+#app {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  max-width: 480px;
+  margin: 0 auto;
+}
+
+/* 画面の見出し */
+.head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap);
+  padding: calc(var(--pad) + env(safe-area-inset-top)) var(--pad) 0;
+}
+.head h1 { margin: 0; font-size: 22px; font-weight: 700; }
+.head .sub { font-size: 14px; color: var(--muted); }
+
+/* 中身 */
+.body {
+  flex: 1;
+  padding: 12px var(--pad) 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* カード */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+.card h2 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
+.card p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+
+.note { font-size: 13px; line-height: 1.6; color: var(--muted); }
+
+/* 段階Nで作る、の札 */
+.todo {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+/* 入力 */
+label.field { display: block; margin-top: 12px; }
+label.field:first-of-type { margin-top: 0; }
+label.field .name { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+input[type="text"], input[type="url"], input[type="password"] {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 10px 12px;
+  font-size: 16px; /* 16px未満だとiPhoneで拡大される */
+  font-family: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* ボタン */
+button {
+  min-height: var(--tap);
+  padding: 10px 14px;
+  font-size: 16px;
+  font-weight: 700;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.quiet { font-weight: 500; color: var(--muted); }
+button:disabled { opacity: .5; }
+
+.row { display: flex; gap: var(--gap); flex-wrap: wrap; }
+.row > button { flex: 1; min-width: 120px; }
+
+/* 知らせ */
+.msg { margin-top: 12px; font-size: 14px; line-height: 1.6; white-space: pre-line; }
+.msg.ok { color: var(--accent); }
+.msg.ng { color: #ffb4a0; }
+
+/* 安全の一文 */
+.safety {
+  margin-top: auto;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+/* 下タブ */
+.nav {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  display: flex;
+  background: var(--nav);
+  border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.nav a {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 64px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  border-top: 3px solid transparent;
+  margin-top: -1px;
+}
+.nav a[aria-current="page"] { color: var(--accent); font-weight: 700; border-top-color: var(--accent); }

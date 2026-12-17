@@ -1,0 +1,259 @@
+/**
+ * ペチカ記録アプリの窓口（Google Apps Script）。
+ *
+ * スプレッドシートに紐づけず、単独のスクリプトとして置く。
+ * スクリプトプロパティに次の2つを入れてから「デプロイ」すること（code.gs には書かない）：
+ *   SHARED_TOKEN … アプリの設定画面に入れるのと同じ合言葉
+ *   SHEET_ID     … 「ペチカ記録」スプレッドシートのID
+ * 手順は 手順.md を見ること。
+ */
+
+var TABS = {
+  events: 'events',
+  logger: 'logger',
+  calibration: 'calibration',
+  moisture: 'moisture',
+  settings: 'settings',
+};
+
+function prop_(name) {
+  return PropertiesService.getScriptProperties().getProperty(name) || '';
+}
+
+function reply_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function ok_(data) {
+  return reply_({ ok: true, data: data === undefined ? null : data });
+}
+
+function ng_(message) {
+  return reply_({ ok: false, message: message });
+}
+
+/** 合言葉とスプレッドシートIDを確かめる。違えば理由を日本語で返す。 */
+function guard_(req) {
+  var token = prop_('SHARED_TOKEN');
+  var sheetId = prop_('SHEET_ID');
+  if (!token || !sheetId) {
+    return '窓口の設定が未完了です。スクリプトプロパティに SHARED_TOKEN と SHEET_ID を入れてください。';
+  }
+  if (String(req.token || '') !== token) {
+    return '共有トークンが違います。';
+  }
+  if (String(req.sheetId || '') !== sheetId) {
+    return 'スプレッドシートIDが違います。';
+  }
+  return '';
+}
+
+function sheet_(name) {
+  var ss = SpreadsheetApp.openById(prop_('SHEET_ID'));
+  var sh = ss.getSheetByName(name);
+  if (!sh) throw new Error('タブ「' + name + '」がありません。');
+  return sh;
+}
+
+/** 見出し行から「列の名前 → 何列目（0起点）」を作る。列の並びが変わっても壊れないように。 */
+function headerIndex_(sh) {
+  var width = sh.getLastColumn();
+  if (width === 0) return {};
+  var header = sh.getRange(1, 1, 1, width).getValues()[0];
+  var index = {};
+  for (var i = 0; i < header.length; i++) {
+    var name = String(header[i]).trim();
+    if (name !== '') index[name] = i;
+  }
+  return index;
+}
+
+/** id → 行番号（1起点、見出しを含む）。 */
+function idRowMap_(sh, idCol) {
+  var last = sh.getLastRow();
+  var map = {};
+  if (last < 2) return map;
+  var ids = sh.getRange(2, idCol + 1, last - 1, 1).getValues();
+  for (var i = 0; i < ids.length; i++) {
+    var id = String(ids[i][0]).trim();
+    if (id !== '') map[id] = i + 2;
+  }
+  return map;
+}
+
+function tabName_(req) {
+  var name = String(req.tab || 'events');
+  if (!TABS[name]) throw new Error('知らないタブです：' + name);
+  return TABS[name];
+}
+
+/** 追記。同じidが既にあれば足さない（圏外からの再送で増えないように）。 */
+function doAppend_(req) {
+  var sh = sheet_(tabName_(req));
+  var rows = req.rows || [];
+  if (!rows.length) return ok_({ added: 0, skipped: 0 });
+
+  var head = headerIndex_(sh);
+  var idCol = head['id'];
+  var added = 0;
+  var skipped = 0;
+  var toWrite = [];
+
+  if (idCol === undefined) {
+    toWrite = rows;
+    added = rows.length;
+  } else {
+    var known = idRowMap_(sh, idCol);
+    for (var i = 0; i < rows.length; i++) {
+      var id = String(rows[i][idCol] || '').trim();
+      if (id !== '' && known[id]) {
+        skipped++;
+      } else {
+        toWrite.push(rows[i]);
+        if (id !== '') known[id] = -1;
+        added++;
+      }
+    }
+  }
+
+  if (toWrite.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, toWrite.length, toWrite[0].length).setValues(toWrite);
+  }
+  return ok_({ added: added, skipped: skipped });
+}
+
+/** idで見つけた行を書き換える。見つからなければ足す。 */
+function doUpdate_(req) {
+  var sh = sheet_(tabName_(req));
+  var rows = req.rows || [];
+  var head = headerIndex_(sh);
+  var idCol = head['id'];
+  if (idCol === undefined) return ng_('このタブにはidの列がありません。');
+
+  var known = idRowMap_(sh, idCol);
+  var updated = 0;
+  var appended = [];
+  var now = stamp_();
+
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i].slice();
+    if (head['更新日時'] !== undefined) row[head['更新日時']] = now;
+    var id = String(row[idCol] || '').trim();
+    if (id !== '' && known[id]) {
+      sh.getRange(known[id], 1, 1, row.length).setValues([row]);
+      updated++;
+    } else {
+      appended.push(row);
+    }
+  }
+  if (appended.length) {
+    sh.getRange(sh.getLastRow() + 1, 1, appended.length, appended[0].length).setValues(appended);
+  }
+  return ok_({ updated: updated, added: appended.length });
+}
+
+/** 消す。行は消さず「削除」の列に印を付けて残す（あとから見返せるように）。 */
+function doDelete_(req) {
+  var sh = sheet_(tabName_(req));
+  var ids = req.ids || [];
+  var head = headerIndex_(sh);
+  if (head['id'] === undefined) return ng_('このタブにはidの列がありません。');
+  if (head['削除'] === undefined) return ng_('このタブには「削除」の列がありません。');
+
+  var known = idRowMap_(sh, head['id']);
+  var now = stamp_();
+  var marked = 0;
+  for (var i = 0; i < ids.length; i++) {
+    var row = known[String(ids[i]).trim()];
+    if (!row) continue;
+    sh.getRange(row, head['削除'] + 1).setValue('1');
+    if (head['更新日時'] !== undefined) sh.getRange(row, head['更新日時'] + 1).setValue(now);
+    marked++;
+  }
+  return ok_({ marked: marked });
+}
+
+/** つながるかどうかだけを試す。events に1行書いて、その行をすぐ消す。 */
+function doPing_() {
+  var sh = sheet_(TABS.events);
+  var head = headerIndex_(sh);
+  var width = Math.max(sh.getLastColumn(), 1);
+  var row = new Array(width).fill('');
+  if (head['id'] !== undefined) row[head['id']] = 'ping-' + new Date().getTime();
+  if (head['日時'] !== undefined) row[head['日時']] = stamp_();
+  if (head['種別'] !== undefined) row[head['種別']] = 'メモ';
+  if (head['メモ'] !== undefined) row[head['メモ']] = '接続の確認（すぐ消えます）';
+
+  var at = sh.getLastRow() + 1;
+  sh.getRange(at, 1, 1, width).setValues([row]);
+  SpreadsheetApp.flush();
+  sh.deleteRow(at);
+  return ok_({ tabs: Object.keys(TABS) });
+}
+
+/** events を読み出す。見出しをそのまま付けて返す。 */
+function doList_(req) {
+  var sh = sheet_(tabName_(req));
+  var last = sh.getLastRow();
+  var width = sh.getLastColumn();
+  if (last < 1 || width < 1) return ok_({ header: [], rows: [] });
+  var values = sh.getRange(1, 1, last, width).getValues();
+  var header = values.shift();
+  return ok_({ header: header, rows: values });
+}
+
+/** settings をキーと値の組で返す。 */
+function doSettings_() {
+  var sh = sheet_(TABS.settings);
+  var last = sh.getLastRow();
+  if (last < 2) return ok_({});
+  var values = sh.getRange(2, 1, last - 1, 2).getValues();
+  var out = {};
+  for (var i = 0; i < values.length; i++) {
+    var key = String(values[i][0]).trim();
+    if (key !== '') out[key] = values[i][1];
+  }
+  return ok_(out);
+}
+
+/** JSTの「2026-12-17 13:24」。 */
+function stamp_() {
+  return Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm');
+}
+
+function run_(req) {
+  var problem = guard_(req);
+  if (problem) return ng_(problem);
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return ng_('いま別の書き込み中です。少しおいて試してください。');
+  try {
+    switch (String(req.action || '')) {
+      case 'ping': return doPing_();
+      case 'append': return doAppend_(req);
+      case 'update': return doUpdate_(req);
+      case 'delete': return doDelete_(req);
+      case 'list': return doList_(req);
+      case 'settings': return doSettings_();
+      default: return ng_('知らない指示です：' + req.action);
+    }
+  } catch (err) {
+    return ng_('窓口でつまずきました：' + (err && err.message ? err.message : err));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function doPost(e) {
+  var req;
+  try {
+    req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return ng_('送られてきた中身が読めませんでした。');
+  }
+  return run_(req);
+}
+
+function doGet(e) {
+  return run_((e && e.parameter) || {});
+}

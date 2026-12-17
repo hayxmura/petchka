@@ -1,0 +1,205 @@
+// Apps Script の窓口へ送る「形」を組み立てるところ。
+// 組み立て（純粋な関数）と、実際に送る部分（send）を分けて、組み立てだけをテストする。
+
+import type { Conn } from './settings';
+
+/** events タブの列の並び。SPEC §4 のとおり。ここを正本にする。 */
+export const EVENT_COLUMNS = [
+  'id',
+  '焚きID',
+  '日時',
+  '時刻の確度',
+  '種別',
+  '壁℃',
+  '薪kg',
+  '薪の確度',
+  '内訳メモ',
+  '空気口',
+  'ダンパー',
+  'ドア',
+  'メモ',
+  '音声の元テキスト',
+  '入力日時',
+  '更新日時',
+  '削除',
+] as const;
+
+export const LOGGER_COLUMNS = ['日時', '機器', '温度℃', '湿度%', '取り込み元ファイル', '取り込み日時'] as const;
+export const CALIBRATION_COLUMNS = ['日時', 'ロガーの値', '放射温度計の値', 'メモ'] as const;
+export const MOISTURE_COLUMNS = ['日時', '樹種', '含水率%', 'メモ'] as const;
+export const SETTINGS_COLUMNS = ['キー', '値', '説明'] as const;
+
+export type TimeAccuracy = '正確' | '約' | '未確認';
+export type WoodAccuracy = '正確' | '約' | '以内' | '未確認';
+export type EventKind = '点火' | '追加' | '燃え尽き' | '壁測定' | '対策' | '朝チェック' | 'メモ';
+export type Opening = '閉' | '少し' | '半分' | 'ほぼ全開' | '全開';
+export type DoorState = '閉' | '開';
+
+/** 1件の出来事。分からないものは undefined のままにして、推測で埋めない。 */
+export type PetchkaEvent = {
+  id: string;
+  burnId?: string;
+  at: string;              // JST、分まで（例 "2026-12-17 13:24"）
+  atAccuracy: TimeAccuracy;
+  kind: EventKind;
+  wallC?: number;
+  woodKg?: number;
+  woodAccuracy?: WoodAccuracy;
+  woodNote?: string;
+  air?: Opening;
+  damper?: Opening;
+  door?: DoorState;
+  memo?: string;
+  rawText?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  deleted?: boolean;
+};
+
+/** 空欄は空文字で置く（未記録を「0」にしない）。 */
+function cell(value: string | number | boolean | undefined): string | number {
+  if (value === undefined) return '';
+  if (typeof value === 'boolean') return value ? '1' : '';
+  return value;
+}
+
+/** 出来事を events の列順に並べ替える。 */
+export function eventToRow(ev: PetchkaEvent): (string | number)[] {
+  return [
+    cell(ev.id),
+    cell(ev.burnId),
+    cell(ev.at),
+    cell(ev.atAccuracy),
+    cell(ev.kind),
+    cell(ev.wallC),
+    cell(ev.woodKg),
+    cell(ev.woodAccuracy),
+    cell(ev.woodNote),
+    cell(ev.air),
+    cell(ev.damper),
+    cell(ev.door),
+    cell(ev.memo),
+    cell(ev.rawText),
+    cell(ev.createdAt),
+    cell(ev.updatedAt),
+    cell(ev.deleted),
+  ];
+}
+
+export type ApiAction = 'ping' | 'append' | 'update' | 'delete' | 'list' | 'settings';
+
+export type PostRequest = {
+  url: string;
+  method: 'POST';
+  /** Apps Script は事前確認（preflight）に答えないので、text/plain で送る。 */
+  contentType: 'text/plain;charset=utf-8';
+  body: string;
+};
+
+export type GetRequest = {
+  url: string;
+  method: 'GET';
+};
+
+type PostPayload = {
+  action: ApiAction;
+  token: string;
+  sheetId: string;
+  tab?: string;
+  rows?: (string | number)[][];
+  ids?: string[];
+};
+
+function buildPost(conn: Conn, payload: Omit<PostPayload, 'token' | 'sheetId'>): PostRequest {
+  const body: PostPayload = {
+    ...payload,
+    token: conn.token,
+    sheetId: conn.sheetId,
+  };
+  return {
+    url: conn.url,
+    method: 'POST',
+    contentType: 'text/plain;charset=utf-8',
+    body: JSON.stringify(body),
+  };
+}
+
+/** つながるかどうかだけを試す。窓口の側でテスト行を書いて、すぐ消す。 */
+export function buildPingRequest(conn: Conn): PostRequest {
+  return buildPost(conn, { action: 'ping' });
+}
+
+export function buildAppendRequest(conn: Conn, events: PetchkaEvent[]): PostRequest {
+  return buildPost(conn, { action: 'append', tab: 'events', rows: events.map(eventToRow) });
+}
+
+export function buildUpdateRequest(conn: Conn, events: PetchkaEvent[]): PostRequest {
+  return buildPost(conn, { action: 'update', tab: 'events', rows: events.map(eventToRow) });
+}
+
+export function buildDeleteRequest(conn: Conn, ids: string[]): PostRequest {
+  return buildPost(conn, { action: 'delete', tab: 'events', ids });
+}
+
+function buildGet(conn: Conn, action: ApiAction, extra: Record<string, string> = {}): GetRequest {
+  const q = new URLSearchParams({ action, token: conn.token, sheetId: conn.sheetId, ...extra });
+  return { url: `${conn.url}?${q.toString()}`, method: 'GET' };
+}
+
+export function buildListRequest(conn: Conn): GetRequest {
+  return buildGet(conn, 'list', { tab: 'events' });
+}
+
+export function buildSettingsRequest(conn: Conn): GetRequest {
+  return buildGet(conn, 'settings');
+}
+
+export type ApiResult =
+  | { ok: true; data?: unknown }
+  | { ok: false; message: string };
+
+/** 端末で作る一意のID。再送しても重複しないように、作るのは1回だけ。 */
+export function newId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 実際に送る。失敗の理由は日本語にして返す。 */
+export async function send(req: PostRequest | GetRequest): Promise<ApiResult> {
+  let res: Response;
+  try {
+    res =
+      req.method === 'POST'
+        ? await fetch(req.url, {
+            method: 'POST',
+            headers: { 'Content-Type': req.contentType },
+            body: req.body,
+            redirect: 'follow',
+          })
+        : await fetch(req.url, { method: 'GET', redirect: 'follow' });
+  } catch {
+    return { ok: false, message: 'つながりませんでした。圏外か、URLが違うかもしれません。' };
+  }
+
+  if (!res.ok) {
+    return { ok: false, message: `窓口から ${res.status} が返りました。URLを確かめてください。` };
+  }
+
+  const text = await res.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      message: 'つながりましたが、返事が読めませんでした。デプロイの設定（アクセスできるユーザー＝全員）を確かめてください。',
+    };
+  }
+
+  const o = parsed as Record<string, unknown>;
+  if (o['ok'] === true) return { ok: true, data: o['data'] };
+  const message = typeof o['message'] === 'string' ? o['message'] : '窓口が受け付けませんでした。';
+  return { ok: false, message };
+}
