@@ -89,7 +89,7 @@ function tabName_(req) {
 
 // 日時らしい文字列は、スプレッドシートが黙って日付型に変換してしまうことがある。
 // それを防ぐため、書き込み前にこれらの列を「書式なしテキスト」にしておく。
-var DATE_LIKE_COLUMNS = ['日時', '入力日時', '更新日時'];
+var DATE_LIKE_COLUMNS = ['日時', '入力日時', '更新日時', '取り込み日時'];
 function markDateColumnsPlainText_(sh, head, startRow, numRows) {
   for (var i = 0; i < DATE_LIKE_COLUMNS.length; i++) {
     var col = head[DATE_LIKE_COLUMNS[i]];
@@ -107,9 +107,49 @@ function cellToPlain_(value) {
   return value;
 }
 
-/** 追記。同じidが既にあれば足さない（圏外からの再送で増えないように）。 */
+// id列を持たないタブ（logger）は、この列の組み合わせで重複を見る。
+var DEDUP_KEYS = {
+  logger: ['日時', '機器'],
+};
+
+function compositeKey_(head, cols, row) {
+  return cols
+    .map(function (c) {
+      return String(row[head[c]] || '').trim();
+    })
+    .join('');
+}
+
+/** 指定した列の組み合わせで、既存行のキー一覧を作る（必要な列だけを読む）。 */
+function existingCompositeKeys_(sh, head, cols) {
+  var last = sh.getLastRow();
+  var known = {};
+  if (last < 2) return known;
+  var idxs = cols.map(function (c) {
+    return head[c];
+  });
+  var minCol = Math.min.apply(null, idxs);
+  var maxCol = Math.max.apply(null, idxs);
+  var block = sh.getRange(2, minCol + 1, last - 1, maxCol - minCol + 1).getValues();
+  for (var i = 0; i < block.length; i++) {
+    var key = cols
+      .map(function (c) {
+        return String(block[i][head[c] - minCol] || '').trim();
+      })
+      .join('');
+    known[key] = true;
+  }
+  return known;
+}
+
+/**
+ * 追記。
+ * id列があるタブ（events）は、同じidが既にあれば足さない（圏外からの再送で増えないように）。
+ * id列が無いタブ（logger）は、DEDUP_KEYSの列の組み合わせ（日時＋機器）で重複を見る。
+ */
 function doAppend_(req) {
-  var sh = sheet_(tabName_(req));
+  var tab = tabName_(req);
+  var sh = sheet_(tab);
   var rows = req.rows || [];
   if (!rows.length) return ok_({ added: 0, skipped: 0 });
 
@@ -119,10 +159,7 @@ function doAppend_(req) {
   var skipped = 0;
   var toWrite = [];
 
-  if (idCol === undefined) {
-    toWrite = rows;
-    added = rows.length;
-  } else {
+  if (idCol !== undefined) {
     var known = idRowMap_(sh, idCol);
     for (var i = 0; i < rows.length; i++) {
       var id = String(rows[i][idCol] || '').trim();
@@ -134,6 +171,22 @@ function doAppend_(req) {
         added++;
       }
     }
+  } else if (DEDUP_KEYS[tab] && DEDUP_KEYS[tab].every(function (c) { return head[c] !== undefined; })) {
+    var dedupCols = DEDUP_KEYS[tab];
+    var knownKeys = existingCompositeKeys_(sh, head, dedupCols);
+    for (var j = 0; j < rows.length; j++) {
+      var key = compositeKey_(head, dedupCols, rows[j]);
+      if (knownKeys[key]) {
+        skipped++;
+      } else {
+        toWrite.push(rows[j]);
+        knownKeys[key] = true;
+        added++;
+      }
+    }
+  } else {
+    toWrite = rows;
+    added = rows.length;
   }
 
   if (toWrite.length) {

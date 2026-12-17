@@ -1,7 +1,7 @@
 // events_seed.csv（12/8〜12/16の記録）を1回だけ取り込むための変換。
 // SPEC §9 段階2。純粋な関数にして、テストを書く。
 
-import type { DoorState, EventKind, Opening, PetchkaEvent, TimeAccuracy, WoodAccuracy } from './api';
+import type { DoorState, EventKind, LoggerDevice, LoggerRow, Opening, PetchkaEvent, TimeAccuracy, WoodAccuracy } from './api';
 
 const SEED_COLUMNS = ['日時', '時刻の確度', '種別', '壁℃', '薪kg', '薪の確度', '空気口', 'ダンパー', 'ドア', 'メモ'] as const;
 
@@ -126,4 +126,94 @@ export function parseSeedCsv(csvText: string, importedAt: string): SeedParseResu
   }
 
   return { events, errors };
+}
+
+// ---- SwitchBotのCSV取り込み（SPEC §9 段階3） ----
+
+/**
+ * SwitchBotアプリが書き出すファイル名「<場所>_<機器ID>_<開始日>_<終了日>.csv」の
+ * 機器IDから、①〜④のどれかを決める。ここに無いIDは、画面で選んでもらう（推測しない）。
+ */
+const SWITCHBOT_DEVICE_IDS: Record<string, LoggerDevice> = {
+  '7b0143910417e57f': '①', // ソファー裏
+  c6363556f0e0e855: '②', // Pantry
+  '97dfaaadd16da7b3': '③', // 天井
+  c371c806476972e5: '④', // 伊那屋外日陰（外気）
+};
+
+export function detectSwitchBotDevice(filename: string): LoggerDevice | undefined {
+  for (const id of Object.keys(SWITCHBOT_DEVICE_IDS)) {
+    if (filename.includes(id)) return SWITCHBOT_DEVICE_IDS[id];
+  }
+  return undefined;
+}
+
+export type SwitchBotParseResult = {
+  rows: LoggerRow[];
+  errors: SeedParseError[];
+  device: LoggerDevice | undefined;
+};
+
+/**
+ * timestamp,temperature(℃),humidity(%),dpt(℃),vpd(kPa),absoluteHumidity(g/m³) の形。
+ * 使うのは timestamp・temperature・humidity だけ（他は使わない）。
+ * 機器はファイル名から決まらなければ errors に積んで、呼び出し側（画面）で選んでもらう。
+ */
+export function parseSwitchBotCsv(
+  csvText: string,
+  filename: string,
+  importedAt: string,
+  deviceOverride?: LoggerDevice,
+): SwitchBotParseResult {
+  const device = deviceOverride ?? detectSwitchBotDevice(filename);
+  const rows: LoggerRow[] = [];
+  const errors: SeedParseError[] = [];
+
+  if (device === undefined) {
+    errors.push({ line: 0, raw: filename, reason: 'ファイル名から機器（①〜④）が分かりませんでした。選んでください。' });
+    return { rows, errors, device };
+  }
+
+  const lines = csvText.split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (lines.length === 0) return { rows, errors, device };
+
+  const header = splitCsvLine(lines[0] as string);
+  const isHeader = header[0] === 'timestamp';
+  const dataLines = isHeader ? lines.slice(1) : lines;
+
+  for (let i = 0; i < dataLines.length; i++) {
+    const raw = dataLines[i] as string;
+    const cols = splitCsvLine(raw);
+    const lineNo = i + (isHeader ? 2 : 1);
+
+    const ts = cols[0] ?? '';
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(ts)) {
+      errors.push({ line: lineNo, raw, reason: '日時の形が読めません。' });
+      continue;
+    }
+    const at = ts.slice(0, 16); // 秒を切って分までにする
+
+    const tempRaw = cols[1] ?? '';
+    const humRaw = cols[2] ?? '';
+    let tempC: number | undefined;
+    let humidity: number | undefined;
+    if (tempRaw !== '') {
+      tempC = Number(tempRaw);
+      if (Number.isNaN(tempC)) {
+        errors.push({ line: lineNo, raw, reason: `温度が数値として読めません：${tempRaw}` });
+        continue;
+      }
+    }
+    if (humRaw !== '') {
+      humidity = Number(humRaw);
+      if (Number.isNaN(humidity)) {
+        errors.push({ line: lineNo, raw, reason: `湿度が数値として読めません：${humRaw}` });
+        continue;
+      }
+    }
+
+    rows.push({ at, device, tempC, humidity, sourceFile: filename, importedAt });
+  }
+
+  return { rows, errors, device };
 }

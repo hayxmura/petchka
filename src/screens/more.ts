@@ -10,11 +10,13 @@ import {
   saveConn,
   type Conn,
 } from '../settings';
-import { parseSeedCsv } from '../csvImport';
+import { detectSwitchBotDevice, parseSeedCsv, parseSwitchBotCsv } from '../csvImport';
 import { indexedDbOutbox } from '../db';
 import { enqueueUpdate } from '../queue';
-import { buildUpdateRequest } from '../api';
+import { buildAppendLoggerRequest, buildUpdateRequest, type LoggerDevice, type LoggerRow } from '../api';
 import seedCsv from '../../events_seed.csv?raw';
+
+const SWITCHBOT_DEVICES: LoggerDevice[] = ['①', '②', '③', '④'];
 
 export const title = 'その他';
 
@@ -207,11 +209,146 @@ function seedImportCard(): HTMLElement {
   ]);
 }
 
+type PickedFile = {
+  file: File;
+  text: string;
+  rows: LoggerRow[];
+  errors: { line: number; raw: string; reason: string }[];
+  device: LoggerDevice | undefined;
+};
+
+function readFileAsText(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('読み込めませんでした'));
+    reader.readAsText(file, 'utf-8');
+  });
+}
+
+function switchBotImportCard(): HTMLElement {
+  let picked: PickedFile[] = [];
+
+  const msg = el('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const say = (text: string, ok: boolean) => {
+    msg.className = `msg ${ok ? 'ok' : 'ng'}`;
+    msg.textContent = text;
+  };
+
+  const fileList = el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:8px' });
+  const importButton = el('button', { type: 'button', text: '取り込む', disabled: true });
+
+  function refreshImportButton(): void {
+    const ready = picked.length > 0 && picked.every((p) => p.device !== undefined && p.errors.length === 0);
+    importButton.disabled = !ready;
+  }
+
+  function fileRow(p: PickedFile): HTMLElement {
+    const count = el('span', {
+      text: p.device ? `${p.rows.length}件（${p.rows[0]?.at ?? ''} 〜 ${p.rows[p.rows.length - 1]?.at ?? ''}）` : '',
+      style: 'font-size:13px;color:var(--muted)',
+    });
+
+    const select = el('select', {
+      style:
+        'min-height:var(--tap);padding:6px 8px;font-size:15px;font-family:inherit;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:8px',
+    }) as HTMLSelectElement;
+    select.append(el('option', { value: '', text: p.device ? '（変える）' : '機器を選ぶ' }));
+    for (const d of SWITCHBOT_DEVICES) {
+      const opt = el('option', { value: d, text: d }) as HTMLOptionElement;
+      if (p.device === d) opt.selected = true;
+      select.append(opt);
+    }
+    select.addEventListener('change', () => {
+      if (select.value === '') return;
+      const device = select.value as LoggerDevice;
+      const parsed = parseSwitchBotCsv(p.text, p.file.name, nowStamp(), device);
+      p.rows = parsed.rows;
+      p.errors = parsed.errors;
+      p.device = parsed.device;
+      drawFileList();
+    });
+
+    const errorLines =
+      p.errors.length > 0
+        ? el('div', {
+            style: 'font-size:13px;color:#ffb4a0',
+            text: p.errors.length > 3 ? `読めない行が${p.errors.length}件あります。` : p.errors.map((e) => e.reason).join(' / '),
+          })
+        : null;
+
+    return el('div', { class: 'card', style: 'padding:10px 12px' }, [
+      el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap' }, [
+        el('span', { text: p.file.name, style: 'font-size:14px;word-break:break-all' }),
+        select,
+      ]),
+      count,
+      errorLines,
+    ]);
+  }
+
+  function drawFileList(): void {
+    while (fileList.firstChild) fileList.firstChild.remove();
+    for (const p of picked) fileList.append(fileRow(p));
+    refreshImportButton();
+  }
+
+  const fileInput = el('input', { type: 'file', accept: '.csv', multiple: true }) as HTMLInputElement;
+  fileInput.addEventListener('change', async () => {
+    const files = [...(fileInput.files ?? [])];
+    if (files.length === 0) return;
+    say('読み込んでいます…', true);
+    picked = await Promise.all(
+      files.map(async (file) => {
+        const text = await readFileAsText(file);
+        const parsed = parseSwitchBotCsv(text, file.name, nowStamp(), detectSwitchBotDevice(file.name));
+        return { file, text, rows: parsed.rows, errors: parsed.errors, device: parsed.device };
+      }),
+    );
+    msg.className = 'msg';
+    msg.textContent = '';
+    drawFileList();
+  });
+
+  importButton.addEventListener('click', async () => {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) {
+      say('先に接続設定をすませてください。', false);
+      return;
+    }
+    const rows = picked.flatMap((p) => p.rows);
+    if (rows.length === 0) return;
+
+    importButton.disabled = true;
+    say(`${rows.length}件を送っています…`, true);
+    const result = await send(buildAppendLoggerRequest(conn, rows));
+    importButton.disabled = false;
+
+    if (result.ok) {
+      say(`${rows.length}件を送りました。重複している分は増えません。`, true);
+      picked = [];
+      fileInput.value = '';
+      drawFileList();
+    } else {
+      say(`送れませんでした：${result.message}`, false);
+    }
+  });
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: 'SwitchBotのCSVを取り込む' }),
+    el('p', { text: '①〜④のCSVを同じ入口で取り込みます。同じ期間を含むファイルをもう一度入れても増えません。' }),
+    el('div', { class: 'row', style: 'margin-top:12px' }, [fileInput]),
+    fileList,
+    el('div', { class: 'row', style: 'margin-top:12px' }, [importButton]),
+    msg,
+  ]);
+}
+
 export function render(): HTMLElement {
   return el('div', { class: 'body' }, [
     connForm(),
     seedImportCard(),
-    laterRow('SwitchBotのCSVを取り込む', '①〜④と壁のロガーを同じ入口で。', '段階3で作ります'),
+    switchBotImportCard(),
     laterRow('含水率を記録', '樹種・％・メモ。割った断面の中央で測る（20%以下が目安）。', '段階6で作ります'),
     laterRow('壁ロガーの補正', 'ロガーの値と放射温度計の値を並べて、補正式を作る。', '段階4で作ります'),
     laterRow('ルール', '1回の上限、壁の警告、点火の合図など。値はスプレッドシートの settings から読む。', '段階6で作ります'),

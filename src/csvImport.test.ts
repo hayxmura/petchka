@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { parseSeedCsv } from './csvImport';
+import { detectSwitchBotDevice, parseSeedCsv, parseSwitchBotCsv } from './csvImport';
 
 const IMPORTED_AT = '2026-12-17 20:00';
 
@@ -151,5 +151,64 @@ describe('実物の events_seed.csv', () => {
     expect(last?.at).toBe('2026-12-16 20:00');
     expect(last?.kind).toBe('点火');
     expect(last?.woodAccuracy).toBe('以内');
+  });
+});
+
+describe('SwitchBotのCSV', () => {
+  const FILENAME = 'ソファー裏_7b0143910417e57f_20261204_20261215.csv';
+  const CSV = [
+    'timestamp,temperature(℃),humidity(%),dpt(℃),vpd(kPa),absoluteHumidity(g/m³)',
+    '2026-12-05 00:00:00,18.3,46,6.5,1.14,7.19',
+    '2026-12-05 00:15:00,18.3,46,6.4,1.13,7.18',
+  ].join('\n');
+
+  it('ファイル名から機器を判別する', () => {
+    expect(detectSwitchBotDevice(FILENAME)).toBe('①');
+    expect(detectSwitchBotDevice('Pantry_c6363556f0e0e855_20261204_20261215.csv')).toBe('②');
+    expect(detectSwitchBotDevice('天井_97dfaaadd16da7b3_20261204_20261215.csv')).toBe('③');
+    expect(detectSwitchBotDevice('伊那屋外日陰_c371c806476972e5_20261204_20261215.csv')).toBe('④');
+    expect(detectSwitchBotDevice('よくわからないファイル.csv')).toBeUndefined();
+  });
+
+  it('timestamp・temperature・humidityだけを使い、秒は切り落とす', () => {
+    const { rows, errors, device } = parseSwitchBotCsv(CSV, FILENAME, IMPORTED_AT);
+    expect(errors).toEqual([]);
+    expect(device).toBe('①');
+    expect(rows).toEqual([
+      { at: '2026-12-05 00:00', device: '①', tempC: 18.3, humidity: 46, sourceFile: FILENAME, importedAt: IMPORTED_AT },
+      { at: '2026-12-05 00:15', device: '①', tempC: 18.3, humidity: 46, sourceFile: FILENAME, importedAt: IMPORTED_AT },
+    ]);
+  });
+
+  it('機器が分からないときはerrorsに積んで、行は作らない', () => {
+    const { rows, errors, device } = parseSwitchBotCsv(CSV, 'よくわからないファイル.csv', IMPORTED_AT);
+    expect(rows).toEqual([]);
+    expect(device).toBeUndefined();
+    expect(errors[0]?.reason).toContain('機器');
+  });
+
+  it('画面で選んだ機器を優先する', () => {
+    const { rows, device } = parseSwitchBotCsv(CSV, 'よくわからないファイル.csv', IMPORTED_AT, '④');
+    expect(device).toBe('④');
+    expect(rows[0]?.device).toBe('④');
+  });
+
+  it('見出し行が無くても読める', () => {
+    const { rows, errors } = parseSwitchBotCsv('2026-12-05 00:00:00,18.3,46,6.5,1.14,7.19', FILENAME, IMPORTED_AT);
+    expect(errors).toEqual([]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('日時や数値が読めない行は捨てて理由を残す', () => {
+    const bad = [
+      'timestamp,temperature(℃),humidity(%),dpt(℃),vpd(kPa),absoluteHumidity(g/m³)',
+      '2026/12/05 00:00:00,18.3,46,,,',
+      '2026-12-05 00:15:00,abc,46,,,',
+    ].join('\n');
+    const { rows, errors } = parseSwitchBotCsv(bad, FILENAME, IMPORTED_AT);
+    expect(rows).toEqual([]);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]?.reason).toContain('日時');
+    expect(errors[1]?.reason).toContain('温度');
   });
 });

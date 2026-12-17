@@ -4,11 +4,16 @@ import {
   buildAppendRequest,
   buildDeleteRequest,
   buildListRequest,
+  buildAppendLoggerRequest,
   buildPingRequest,
   buildSettingsRequest,
   eventToRow,
+  LOGGER_COLUMNS,
+  loggerRowToCells,
   newId,
   rowToEvent,
+  rowToLoggerRow,
+  type LoggerRow,
   type PetchkaEvent,
 } from './api';
 
@@ -158,5 +163,44 @@ describe('rowToEvent（list の読み出し結果を戻す）', () => {
   it('時刻の確度が読めなければ未確認扱い', () => {
     const header = ['id', '日時', '種別'];
     expect(rowToEvent(header, ['id-1', '2026-12-17 13:24', 'メモ'])?.atAccuracy).toBe('未確認');
+  });
+});
+
+describe('logger（SwitchBot）', () => {
+  const row: LoggerRow = {
+    at: '2026-12-05 00:00',
+    device: '①',
+    tempC: 18.3,
+    humidity: 46,
+    sourceFile: 'ソファー裏_7b0143910417e57f_20261204_20261215.csv',
+    importedAt: '2026-12-18 07:00',
+  };
+
+  it('列順はLOGGER_COLUMNSのとおり', () => {
+    expect(LOGGER_COLUMNS).toEqual(['日時', '機器', '温度℃', '湿度%', '取り込み元ファイル', '取り込み日時']);
+    expect(loggerRowToCells(row)).toEqual([
+      '2026-12-05 00:00',
+      '①',
+      18.3,
+      46,
+      'ソファー裏_7b0143910417e57f_20261204_20261215.csv',
+      '2026-12-18 07:00',
+    ]);
+  });
+
+  it('往復できる', () => {
+    expect(rowToLoggerRow([...LOGGER_COLUMNS], loggerRowToCells(row))).toEqual(row);
+  });
+
+  it('日時か機器が読めない行はnull', () => {
+    const header = [...LOGGER_COLUMNS];
+    expect(rowToLoggerRow(header, loggerRowToCells({ ...row, at: '' }))).toBeNull();
+    const badDevice = loggerRowToCells(row).map((v, i) => (header[i] === '機器' ? '⑤' : v));
+    expect(rowToLoggerRow(header, badDevice)).toBeNull();
+  });
+
+  it('append は logger タブを指定する', () => {
+    const req = buildAppendLoggerRequest(conn, [row]);
+    expect(JSON.parse(req.body)).toMatchObject({ action: 'append', tab: 'logger' });
   });
 });

@@ -155,6 +155,51 @@ export function rowToEvent(header: string[], row: (string | number)[]): PetchkaE
   };
 }
 
+/** logger タブの「機器」。壁は当面は手測り（events の壁測定／点火／燃え尽き）から拾う。 */
+export type LoggerDevice = '壁' | '①' | '②' | '③' | '④';
+const LOGGER_DEVICES: LoggerDevice[] = ['壁', '①', '②', '③', '④'];
+
+export type LoggerRow = {
+  at: string; // JST「2026-12-05 00:00」
+  device: LoggerDevice;
+  tempC?: number;
+  humidity?: number;
+  sourceFile?: string;
+  importedAt?: string;
+};
+
+export function loggerRowToCells(row: LoggerRow): (string | number)[] {
+  return [
+    cell(row.at),
+    cell(row.device),
+    cell(row.tempC),
+    cell(row.humidity),
+    cell(row.sourceFile),
+    cell(row.importedAt),
+  ];
+}
+
+export function rowToLoggerRow(header: string[], cells: (string | number)[]): LoggerRow | null {
+  const at = (name: string): string | number | undefined => {
+    const i = header.indexOf(name);
+    return i === -1 ? undefined : cells[i];
+  };
+  const atStr = str(at('日時'));
+  const device = oneOf(at('機器'), LOGGER_DEVICES);
+  if (atStr === '' || device === undefined) return null;
+
+  const sourceFile = str(at('取り込み元ファイル'));
+  const importedAt = str(at('取り込み日時'));
+  return {
+    at: atStr,
+    device,
+    tempC: numOrUndefined(at('温度℃')),
+    humidity: numOrUndefined(at('湿度%')),
+    sourceFile: sourceFile === '' ? undefined : sourceFile,
+    importedAt: importedAt === '' ? undefined : importedAt,
+  };
+}
+
 export type ApiAction = 'ping' | 'append' | 'update' | 'delete' | 'list' | 'settings';
 
 export type PostRequest = {
@@ -210,13 +255,18 @@ export function buildDeleteRequest(conn: Conn, ids: string[]): PostRequest {
   return buildPost(conn, { action: 'delete', tab: 'events', ids });
 }
 
+/** SwitchBotのCSVをlogger に流し込む。重複除去（日時＋機器）は窓口側で行う。 */
+export function buildAppendLoggerRequest(conn: Conn, rows: LoggerRow[]): PostRequest {
+  return buildPost(conn, { action: 'append', tab: 'logger', rows: rows.map(loggerRowToCells) });
+}
+
 function buildGet(conn: Conn, action: ApiAction, extra: Record<string, string> = {}): GetRequest {
   const q = new URLSearchParams({ action, token: conn.token, sheetId: conn.sheetId, ...extra });
   return { url: `${conn.url}?${q.toString()}`, method: 'GET' };
 }
 
-export function buildListRequest(conn: Conn): GetRequest {
-  return buildGet(conn, 'list', { tab: 'events' });
+export function buildListRequest(conn: Conn, tab: 'events' | 'logger' = 'events'): GetRequest {
+  return buildGet(conn, 'list', { tab });
 }
 
 export function buildSettingsRequest(conn: Conn): GetRequest {
