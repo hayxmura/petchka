@@ -2,9 +2,10 @@ import { el, clear } from '../dom';
 import { isConfigured, readConn } from '../settings';
 import { buildListRequest, LOGGER_DEVICE_LABELS, rowToCalibrationRow, rowToEvent, rowToLoggerRow, send } from '../api';
 import type { CalibrationRow, LoggerRow, PetchkaEvent } from '../api';
-import { readCachedSettings, refreshSettings, peakWarnC } from '../remoteSettings';
-import { fitCalibration } from '../calibrationModel';
+import { readCachedSettings, refreshSettings, peakWarnC, ignitionWallC, coolingKPerH } from '../remoteSettings';
+import { applyCalibration, fitCalibration } from '../calibrationModel';
 import { buildGraphSeries, rangeStartAt, summarizeRange, timeValue, type GraphSeries, type RangeDays, type RangeSummary } from '../graphModel';
+import { estimateNextIgnition, pastEstimateAccuracy, type IgnitionEstimate, type PastAccuracy } from '../ignitionEstimate';
 
 export const title = 'グラフ';
 
@@ -136,6 +137,46 @@ function legend(series: GraphSeries): HTMLElement {
   return el('div', { style: 'margin-top:8px' }, items);
 }
 
+function ignitionEstimateCard(estimate: IgnitionEstimate, pastAccuracy: PastAccuracy[]): HTMLElement {
+  const children: (HTMLElement | null)[] = [el('h2', { text: '次の点火の目安' })];
+
+  if (estimate.status === 'no-data') {
+    children.push(el('p', { text: estimate.reason, style: 'color:var(--muted)' }));
+  } else if (estimate.status === 'already') {
+    children.push(
+      el('p', { text: `燃え尽き（${estimate.burnoutAt.slice(5)}）後のピーク壁${estimate.peakWallC}℃が、既に点火の合図以下です。` }),
+    );
+  } else {
+    children.push(
+      el('p', { text: `${estimate.estimatedAt} ごろ（あくまで目安です）`, style: 'font-size:18px;font-weight:700;color:var(--accent)' }),
+      el('p', {
+        text: `燃え尽き${estimate.burnoutAt.slice(5)}後のピーク壁${estimate.peakWallC}℃・①${estimate.referenceC}℃から、既定の係数で計算`,
+        style: 'font-size:13px;color:var(--muted)',
+      }),
+    );
+  }
+
+  if (pastAccuracy.length > 0) {
+    const recent = pastAccuracy.slice(-5).reverse();
+    const list = el(
+      'ul',
+      { style: 'list-style:none;margin:8px 0 0;padding:0;font-size:13px;color:var(--muted)' },
+      recent.map((a) => {
+        const errorText =
+          a.errorHours === undefined
+            ? '目安が計算できず'
+            : `目安との差 ${a.errorHours >= 0 ? '+' : ''}${a.errorHours.toFixed(1)}h`;
+        return el('li', { style: 'padding:4px 0;border-top:1px solid var(--border)' }, [
+          `${a.burnoutAt.slice(5)}の燃え尽き → 実際の点火${a.actualIgnitionAt.slice(5)}（${errorText}）`,
+        ]);
+      }),
+    );
+    children.push(el('p', { text: '過去の当たり具合（最近5件）', style: 'margin-top:12px;font-size:13px;color:var(--muted)' }), list);
+  }
+
+  return el('div', { class: 'card' }, children);
+}
+
 function summaryCard(summary: RangeSummary): HTMLElement {
   return el('div', { class: 'card' }, [
     el('h2', { text: '期間のまとめ' }),
@@ -232,9 +273,22 @@ export function render(): HTMLElement {
     const series = buildGraphSeries(events, logger, start, end, wallFit);
     const summary = summarizeRange(events, logger, start, end);
 
+    // 点火の目安は、表示中の期間に関わらず「直近の燃え尽き」から計算するので、全データを使う。
+    const allWallLogger = logger
+      .filter((r) => r.device === '壁' && r.tempC !== undefined)
+      .map((r) => ({ at: r.at, value: applyCalibration(wallFit, r.tempC as number) }));
+    const allDevice1 = logger
+      .filter((r) => r.device === '①' && r.tempC !== undefined)
+      .map((r) => ({ at: r.at, value: r.tempC as number }));
+    const k = coolingKPerH(settings);
+    const ignitionC = ignitionWallC(settings);
+    const estimate = estimateNextIgnition(events, allWallLogger, allDevice1, k, ignitionC);
+    const pastAccuracy = pastEstimateAccuracy(events, allWallLogger, allDevice1, k, ignitionC);
+
     container.append(buildChart(series, start, end, peakWarnC(settings)));
     container.append(legend(series));
     container.append(summaryCard(summary));
+    container.append(ignitionEstimateCard(estimate, pastAccuracy));
   }
 
   container.append(el('div', { class: 'todo', text: '読み込み中…' }));

@@ -4,9 +4,11 @@ import { readCachedSettings, refreshSettings, peakWarnC } from '../remoteSetting
 import { readEventsCache, writeEventsCache, mergeWithQueue } from '../eventsCache';
 import { indexedDbOutbox } from '../db';
 import { flushQueue, type Outbox } from '../queue';
-import { buildListRequest, rowToEvent, send } from '../api';
-import type { PetchkaEvent } from '../api';
+import { buildListRequest, rowToCalibrationRow, rowToEvent, rowToLoggerRow, send } from '../api';
+import type { CalibrationRow, LoggerRow, PetchkaEvent } from '../api';
+import { applyCalibration, fitCalibration } from '../calibrationModel';
 import { accuracyBadge, burnRunningTotal, groupByDay, isOverPeak, type DayGroup } from '../historyModel';
+import { checkDailyTotal, checkPass, dayOutsideAvg } from '../warnings';
 import { renderEventEditor } from './eventEditor';
 
 export const title = '履歴';
@@ -60,6 +62,8 @@ export function render(): HTMLElement {
   const container = el('div', { class: 'body' });
   let settings = readCachedSettings(window.localStorage);
   let allEvents: PetchkaEvent[] = [];
+  let wallLogger: { at: string; value: number }[] = []; // 補正済み
+  let outsideLogger: LoggerRow[] = [];
   let lastSyncError: string | undefined;
 
   async function loadEvents(): Promise<void> {
@@ -89,14 +93,57 @@ export function render(): HTMLElement {
     lastSyncError = undefined;
   }
 
+  /** 日の合計の警告、燃え尽きの合格判定に使う。取れなくても履歴自体は表示できるので、失敗は致命的にしない。 */
+  async function loadLoggerAndCalibration(): Promise<void> {
+    const [logRes, calRes] = await Promise.all([
+      send(buildListRequest(conn, 'logger')),
+      send(buildListRequest(conn, 'calibration')),
+    ]);
+
+    let logger: LoggerRow[] = [];
+    if (logRes.ok && typeof logRes.data === 'object' && logRes.data !== null) {
+      const d = logRes.data as { header?: unknown; rows?: unknown };
+      if (Array.isArray(d.header) && Array.isArray(d.rows)) {
+        const header = d.header as string[];
+        logger = (d.rows as (string | number)[][])
+          .map((r) => rowToLoggerRow(header, r))
+          .filter((r): r is LoggerRow => r !== null);
+      }
+    }
+
+    let calibration: CalibrationRow[] = [];
+    if (calRes.ok && typeof calRes.data === 'object' && calRes.data !== null) {
+      const d = calRes.data as { header?: unknown; rows?: unknown };
+      if (Array.isArray(d.header) && Array.isArray(d.rows)) {
+        const header = d.header as string[];
+        calibration = (d.rows as (string | number)[][])
+          .map((r) => rowToCalibrationRow(header, r))
+          .filter((r): r is CalibrationRow => r !== null);
+      }
+    }
+
+    const fit = fitCalibration(calibration);
+    wallLogger = logger
+      .filter((r) => r.device === '壁' && r.tempC !== undefined)
+      .map((r) => ({ at: r.at, value: applyCalibration(fit, r.tempC as number) }));
+    outsideLogger = logger.filter((r) => r.device === '④');
+  }
+
   function dayCard(group: DayGroup): HTMLElement {
     const totalLabel = `合計 ${group.totalApprox ? '約' : ''}${group.totalKg}kg ・ 点火${group.ignitions}回`;
+    const dailyCheck = checkDailyTotal(group.totalKg, dayOutsideAvg(outsideLogger, group.date), settings);
+
     const list = el('ul', { style: 'list-style:none;margin:8px 0 0;padding:0' });
     for (const ev of group.items) {
       const badges: HTMLElement[] = [];
       const acc = accuracyBadge(ev);
       if (acc) badges.push(badge(acc));
       if (isOverPeak(ev, peakWarnC(settings))) badges.push(badge('壁60℃超', true));
+      if (ev.kind === '燃え尽き') {
+        const pass = checkPass(ev.at, allEvents, wallLogger, settings);
+        if (pass === 'pass') badges.push(badge('合格'));
+        else if (pass === 'fail') badges.push(badge('不合格', true));
+      }
 
       const time = ev.at.slice(11);
       const li = el(
@@ -134,15 +181,24 @@ export function render(): HTMLElement {
     }
 
     return el('section', {}, [
-      el('div', { style: 'display:flex;justify-content:space-between;align-items:baseline' }, [
+      el('div', { style: 'display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px' }, [
         el('h2', { text: group.label, style: 'margin:0;font-size:16px' }),
-        el('span', { text: totalLabel, style: 'font-size:13px;color:var(--muted)' }),
+        el('span', { style: 'display:flex;align-items:center;gap:6px' }, [
+          el('span', { text: totalLabel, style: 'font-size:13px;color:var(--muted)' }),
+          dailyCheck.status === 'warn' ? badge('日の合計 超過', true) : null,
+        ]),
       ]),
+      dailyCheck.status === 'warn' ? el('p', { text: dailyCheck.reason, style: 'margin:2px 0 0;font-size:12px;color:#f0b04a' }) : null,
       list,
     ]);
   }
 
+  // 裏で取れた分（logger・calibration）は、履歴の一覧を見ているときだけ描き直す。
+  // 編集画面を開いているときに勝手に戻さないため。
+  let currentView: 'list' | 'edit' = 'list';
+
   function drawList(): void {
+    currentView = 'list';
     clear(container);
     if (lastSyncError) {
       container.append(
@@ -161,6 +217,7 @@ export function render(): HTMLElement {
   }
 
   function drawEdit(ev: PetchkaEvent): void {
+    currentView = 'edit';
     clear(container);
     const backButton = el('button', { class: 'quiet', type: 'button', text: '← 履歴に戻る' });
     backButton.addEventListener('click', () => drawList());
@@ -185,7 +242,13 @@ export function render(): HTMLElement {
 
   container.append(el('div', { class: 'todo', text: '読み込み中…' }));
   void loadEvents().then(drawList);
-  void refreshSettings(window.localStorage, conn).then((s) => (settings = s));
+  void loadLoggerAndCalibration().then(() => {
+    if (currentView === 'list') drawList();
+  });
+  void refreshSettings(window.localStorage, conn).then((s) => {
+    settings = s;
+    if (currentView === 'list') drawList();
+  });
   void flushQueue(outbox, conn, (req) => send(req));
 
   return container;

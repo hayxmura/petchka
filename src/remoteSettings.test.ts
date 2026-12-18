@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { loadLimitKg, peakWarnC, readCachedSettings, type Store } from './remoteSettings';
+import { coolingKPerH, ignitionWallC, loadLimitKg, peakWarnC, readCachedSettings, type Store } from './remoteSettings';
 
 function fakeStore(initial: Record<string, string> = {}): Store {
   const map = new Map(Object.entries(initial));
@@ -45,5 +45,16 @@ describe('壁のピーク警告値', () => {
   });
   it('無ければ未取得', () => {
     expect(peakWarnC({})).toBeUndefined();
+  });
+});
+
+describe('点火の合図・冷え方の係数', () => {
+  it('settingsから読む', () => {
+    expect(ignitionWallC({ ignition_wall_c: 42 })).toBe(42);
+    expect(coolingKPerH({ cooling_k_per_h: 0.0737 })).toBe(0.0737);
+  });
+  it('無ければ未取得', () => {
+    expect(ignitionWallC({})).toBeUndefined();
+    expect(coolingKPerH({})).toBeUndefined();
   });
 });

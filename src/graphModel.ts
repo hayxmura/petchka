@@ -23,6 +23,16 @@ export function timeValue(at: string): number {
   return toPretendUtcMs(at);
 }
 
+/** timeValueの逆変換。点火の目安など、計算結果を時刻文字列に戻すときに使う。 */
+export function stampFromTimeValue(ms: number): string {
+  return fromPretendUtcMs(ms);
+}
+
+/** 2つの時刻の差（時間）。bがaより後なら正。 */
+export function hoursBetween(a: string, b: string): number {
+  return (toPretendUtcMs(b) - toPretendUtcMs(a)) / 3600000;
+}
+
 /** endから days日前の時刻文字列。 */
 export function rangeStartAt(end: string, days: RangeDays): string {
   return fromPretendUtcMs(toPretendUtcMs(end) - days * 24 * 60 * 60 * 1000);

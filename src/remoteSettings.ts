@@ -63,3 +63,13 @@ export function loadLimitKg(settings: RemoteSettings, wallC: number | undefined)
 export function peakWarnC(settings: RemoteSettings): number | undefined {
   return numberOrUndefined(settings, 'peak_warn_c');
 }
+
+/** 点火の合図（壁℃）。 */
+export function ignitionWallC(settings: RemoteSettings): number | undefined {
+  return numberOrUndefined(settings, 'ignition_wall_c');
+}
+
+/** 壁の冷え方の係数k（/h）。 */
+export function coolingKPerH(settings: RemoteSettings): number | undefined {
+  return numberOrUndefined(settings, 'cooling_k_per_h');
+}
