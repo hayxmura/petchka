@@ -16,16 +16,22 @@ import { enqueueUpdate } from '../queue';
 import {
   buildAppendCalibrationRequest,
   buildAppendLoggerRequest,
+  buildAppendMoistureRequest,
   buildDeleteRequest,
   buildListRequest,
   buildUpdateRequest,
+  EVENT_COLUMNS,
   LOGGER_DEVICE_LABELS,
   rowToCalibrationRow,
+  rowToMoistureRow,
   type CalibrationRow,
   type LoggerDevice,
   type LoggerRow,
+  type MoistureRow,
 } from '../api';
 import { fitCalibration } from '../calibrationModel';
+import { rowsToCsv } from '../csvExport';
+import { readCachedSettings, refreshSettings, type RemoteSettings } from '../remoteSettings';
 import seedCsv from '../../events_seed.csv?raw';
 
 // 壁ロガーの設置がまだでも、SwitchBotと同じ形のCSVが出せれば「壁」として選べる。
@@ -38,15 +44,6 @@ const SEED_IMPORTED_KEY = 'petchka.seedImported.v1';
 function nowStamp(d: Date = new Date()): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/** 段階Nで作る行（画面案のとおり並べておく）。 */
-function laterRow(name: string, detail: string, stage: string): HTMLElement {
-  return el('div', { class: 'card' }, [
-    el('h2', { text: name }),
-    el('p', { text: detail }),
-    el('p', { text: stage, style: 'margin-top:6px;color:var(--accent)' }),
-  ]);
 }
 
 function connForm(): HTMLElement {
@@ -470,15 +467,200 @@ function calibrationCard(): HTMLElement {
   ]);
 }
 
+function moistureCard(): HTMLElement {
+  let points: MoistureRow[] = [];
+
+  const msg = el('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const say = (text: string, ok: boolean) => {
+    msg.className = `msg ${ok ? 'ok' : 'ng'}`;
+    msg.textContent = text;
+  };
+
+  const pointList = el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:6px' });
+
+  async function reload(): Promise<void> {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) return;
+    const result = await send(buildListRequest(conn, 'moisture'));
+    if (result.ok && typeof result.data === 'object' && result.data !== null) {
+      const d = result.data as { header?: unknown; rows?: unknown };
+      if (Array.isArray(d.header) && Array.isArray(d.rows)) {
+        const header = d.header as string[];
+        points = (d.rows as (string | number)[][])
+          .map((r) => rowToMoistureRow(header, r))
+          .filter((r): r is MoistureRow => r !== null)
+          .sort((a, b) => b.at.localeCompare(a.at));
+      }
+    }
+    drawPoints();
+  }
+
+  function drawPoints(): void {
+    while (pointList.firstChild) pointList.firstChild.remove();
+    for (const p of points) {
+      const delButton = el('button', { class: 'quiet', type: 'button', text: '削除' });
+      delButton.addEventListener('click', async () => {
+        const conn = readConn(window.localStorage);
+        delButton.disabled = true;
+        const result = await send(buildDeleteRequest(conn, [p.at], 'moisture'));
+        if (result.ok) {
+          await reload();
+        } else {
+          say(`削除できませんでした：${result.message}`, false);
+          delButton.disabled = false;
+        }
+      });
+      pointList.append(
+        el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px' }, [
+          el('span', { text: `${p.at}　${p.species}　${p.moisturePct}%${p.memo ? `　${p.memo}` : ''}` }),
+          delButton,
+        ]),
+      );
+    }
+  }
+
+  const speciesInput = el('input', { type: 'text', placeholder: '樹種' });
+  const pctInput = el('input', { type: 'number', inputmode: 'decimal', placeholder: '含水率%' });
+  const memoInput = el('input', { type: 'text', placeholder: 'メモ（任意）' });
+  const addButton = el('button', { class: 'primary', type: 'button', text: '記録する' });
+
+  addButton.addEventListener('click', async () => {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) {
+      say('先に接続設定をすませてください。', false);
+      return;
+    }
+    const moisturePct = Number(pctInput.value);
+    if (speciesInput.value.trim() === '' || pctInput.value === '' || Number.isNaN(moisturePct)) {
+      say('樹種と含水率%を両方入れてください。', false);
+      return;
+    }
+
+    addButton.disabled = true;
+    const row: MoistureRow = {
+      at: nowStamp(),
+      species: speciesInput.value.trim(),
+      moisturePct,
+      memo: memoInput.value || undefined,
+    };
+    const result = await send(buildAppendMoistureRequest(conn, [row]));
+    addButton.disabled = false;
+
+    if (result.ok) {
+      speciesInput.value = '';
+      pctInput.value = '';
+      memoInput.value = '';
+      say('記録しました。', true);
+      await reload();
+    } else {
+      say(`記録できませんでした：${result.message}`, false);
+    }
+  });
+
+  void reload();
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: '含水率を記録' }),
+    el('p', { text: '含水率計（ピン式）で割った断面の中央を測り、樹種とあわせて記録します（20%以下が目安）。' }),
+    el('div', { class: 'row', style: 'margin-top:12px' }, [speciesInput, pctInput]),
+    memoInput,
+    el('div', { class: 'row', style: 'margin-top:12px' }, [addButton]),
+    pointList,
+    msg,
+  ]);
+}
+
+function settingsViewCard(): HTMLElement {
+  const list = el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:4px;font-size:14px' });
+
+  function draw(settings: RemoteSettings): void {
+    while (list.firstChild) list.firstChild.remove();
+    const keys = Object.keys(settings).sort();
+    if (keys.length === 0) {
+      list.append(el('p', { text: '未取得です。接続設定をすませてから開き直してください。', style: 'color:var(--muted)' }));
+      return;
+    }
+    for (const key of keys) {
+      list.append(
+        el('div', { style: 'display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--border);padding:4px 0' }, [
+          el('span', { text: key, style: 'color:var(--muted)' }),
+          el('span', { text: String(settings[key]) }),
+        ]),
+      );
+    }
+  }
+
+  draw(readCachedSettings(window.localStorage));
+  const conn = readConn(window.localStorage);
+  if (isConfigured(conn)) {
+    void refreshSettings(window.localStorage, conn).then(draw);
+  }
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: 'ルール' }),
+    el('p', { text: '1回の上限、壁の警告、点火の合図など。値はスプレッドシートの settings タブから読みます。このアプリからは変更できません。変えるときはスプレッドシートを直接編集してください。' }),
+    list,
+  ]);
+}
+
+function exportCard(): HTMLElement {
+  const msg = el('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const say = (text: string, ok: boolean) => {
+    msg.className = `msg ${ok ? 'ok' : 'ng'}`;
+    msg.textContent = text;
+  };
+
+  const exportButton = el('button', { type: 'button', text: 'CSVで保存' });
+
+  exportButton.addEventListener('click', async () => {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) {
+      say('先に接続設定をすませてください。', false);
+      return;
+    }
+
+    exportButton.disabled = true;
+    say('読み込んでいます…', true);
+    const result = await send(buildListRequest(conn, 'events'));
+    exportButton.disabled = false;
+
+    if (!result.ok || typeof result.data !== 'object' || result.data === null) {
+      say(result.ok ? '窓口からの返事の形が読めませんでした。' : result.message, false);
+      return;
+    }
+    const d = result.data as { header?: unknown; rows?: unknown };
+    const header = Array.isArray(d.header) && d.header.length > 0 ? (d.header as string[]) : [...EVENT_COLUMNS];
+    const rows = Array.isArray(d.rows) ? (d.rows as (string | number)[][]) : [];
+
+    const csv = `﻿${rowsToCsv(header, rows)}`;
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = el('a', { href: url, download: `ペチカ_events_${nowStamp().replace(/[-: ]/g, '')}.csv` }) as HTMLAnchorElement;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+
+    say(`${rows.length}件を書き出しました。`, true);
+  });
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: '書き出し' }),
+    el('p', { text: '出来事（events）の全件を、スプレッドシートにある通りの形でCSVに保存します。削除済みの行も含みます。' }),
+    el('div', { class: 'row', style: 'margin-top:12px' }, [exportButton]),
+    msg,
+  ]);
+}
+
 export function render(): HTMLElement {
   return el('div', { class: 'body' }, [
     connForm(),
     seedImportCard(),
     switchBotImportCard(),
     calibrationCard(),
-    laterRow('含水率を記録', '樹種・％・メモ。割った断面の中央で測る（20%以下が目安）。', '段階6で作ります'),
-    laterRow('ルール', '1回の上限、壁の警告、点火の合図など。値はスプレッドシートの settings から読む。', '段階6で作ります'),
-    laterRow('書き出し', '出来事をCSVで保存。', '段階6で作ります'),
+    moistureCard(),
+    settingsViewCard(),
+    exportCard(),
     el('p', { class: 'safety', text: 'このアプリは記録と判断の補助です。安全装置ではありません。ダンパーを閉めてよいかは、炎がないこと・熾火をかき混ぜても青い炎が出ないことを、必ず自分の目で確かめてください。' }),
   ]);
 }

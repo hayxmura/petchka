@@ -107,15 +107,17 @@ function cellToPlain_(value) {
   return value;
 }
 
-// id列を持たないタブ（logger, calibration）は、この列の組み合わせで重複を見る。
+// id列を持たないタブ（logger, calibration, moisture）は、この列の組み合わせで重複を見る。
 var DEDUP_KEYS = {
   logger: ['日時', '機器'],
   calibration: ['日時'],
+  moisture: ['日時'],
 };
 
 // id列を持たないタブの、削除のときに使う列（1列だけ）。
 var KEY_COLUMNS = {
   calibration: '日時',
+  moisture: '日時',
 };
 
 function compositeKey_(head, cols, row) {

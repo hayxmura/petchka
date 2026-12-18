@@ -234,6 +234,31 @@ export function rowToCalibrationRow(header: string[], cells: (string | number)[]
   return { at: atStr, loggerValue, irValue, memo: memo === '' ? undefined : memo };
 }
 
+export type MoistureRow = {
+  at: string; // JST「2026-12-18 08:00」
+  species: string;
+  moisturePct: number;
+  memo?: string;
+};
+
+export function moistureRowToCells(row: MoistureRow): (string | number)[] {
+  return [cell(row.at), cell(row.species), cell(row.moisturePct), cell(row.memo)];
+}
+
+export function rowToMoistureRow(header: string[], cells: (string | number)[]): MoistureRow | null {
+  const at = (name: string): string | number | undefined => {
+    const i = header.indexOf(name);
+    return i === -1 ? undefined : cells[i];
+  };
+  const atStr = str(at('日時'));
+  const species = str(at('樹種'));
+  const moisturePct = numOrUndefined(at('含水率%'));
+  if (atStr === '' || species === '' || moisturePct === undefined) return null;
+
+  const memo = str(at('メモ'));
+  return { at: atStr, species, moisturePct, memo: memo === '' ? undefined : memo };
+}
+
 export type ApiAction = 'ping' | 'append' | 'update' | 'delete' | 'list' | 'settings';
 
 export type PostRequest = {
@@ -285,7 +310,7 @@ export function buildUpdateRequest(conn: Conn, events: PetchkaEvent[]): PostRequ
   return buildPost(conn, { action: 'update', tab: 'events', rows: events.map(eventToRow) });
 }
 
-export function buildDeleteRequest(conn: Conn, ids: string[], tab: 'events' | 'calibration' = 'events'): PostRequest {
+export function buildDeleteRequest(conn: Conn, ids: string[], tab: 'events' | 'calibration' | 'moisture' = 'events'): PostRequest {
   return buildPost(conn, { action: 'delete', tab, ids });
 }
 
@@ -299,12 +324,20 @@ export function buildAppendCalibrationRequest(conn: Conn, rows: CalibrationRow[]
   return buildPost(conn, { action: 'append', tab: 'calibration', rows: rows.map(calibrationRowToCells) });
 }
 
+/** 含水率の点を1つ記録する。日時が同じ点は窓口側で重複除去される。 */
+export function buildAppendMoistureRequest(conn: Conn, rows: MoistureRow[]): PostRequest {
+  return buildPost(conn, { action: 'append', tab: 'moisture', rows: rows.map(moistureRowToCells) });
+}
+
 function buildGet(conn: Conn, action: ApiAction, extra: Record<string, string> = {}): GetRequest {
   const q = new URLSearchParams({ action, token: conn.token, sheetId: conn.sheetId, ...extra });
   return { url: `${conn.url}?${q.toString()}`, method: 'GET' };
 }
 
-export function buildListRequest(conn: Conn, tab: 'events' | 'logger' | 'calibration' = 'events'): GetRequest {
+export function buildListRequest(
+  conn: Conn,
+  tab: 'events' | 'logger' | 'calibration' | 'moisture' = 'events',
+): GetRequest {
   return buildGet(conn, 'list', { tab });
 }
 

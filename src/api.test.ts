@@ -6,6 +6,7 @@ import {
   buildListRequest,
   buildAppendCalibrationRequest,
   buildAppendLoggerRequest,
+  buildAppendMoistureRequest,
   buildPingRequest,
   buildSettingsRequest,
   CALIBRATION_COLUMNS,
@@ -13,12 +14,16 @@ import {
   eventToRow,
   LOGGER_COLUMNS,
   loggerRowToCells,
+  MOISTURE_COLUMNS,
+  moistureRowToCells,
   newId,
   rowToCalibrationRow,
   rowToEvent,
   rowToLoggerRow,
+  rowToMoistureRow,
   type CalibrationRow,
   type LoggerRow,
+  type MoistureRow,
   type PetchkaEvent,
 } from './api';
 
@@ -242,5 +247,41 @@ describe('calibration（壁ロガーの補正）', () => {
   it('delete はタブを指定できる（既定はevents）', () => {
     expect(JSON.parse(buildDeleteRequest(conn, ['x']).body)).toMatchObject({ tab: 'events' });
     expect(JSON.parse(buildDeleteRequest(conn, ['2026-12-18 08:00'], 'calibration').body)).toMatchObject({ tab: 'calibration' });
+  });
+});
+
+describe('moisture（含水率）', () => {
+  const row: MoistureRow = {
+    at: '2026-12-18 08:00',
+    species: '楢',
+    moisturePct: 18.5,
+    memo: '割った断面の中央',
+  };
+
+  it('列順はMOISTURE_COLUMNSのとおり', () => {
+    expect(MOISTURE_COLUMNS).toEqual(['日時', '樹種', '含水率%', 'メモ']);
+    expect(moistureRowToCells(row)).toEqual(['2026-12-18 08:00', '楢', 18.5, '割った断面の中央']);
+  });
+
+  it('往復できる', () => {
+    expect(rowToMoistureRow([...MOISTURE_COLUMNS], moistureRowToCells(row))).toEqual(row);
+  });
+
+  it('日時・樹種・含水率が読めない行はnull', () => {
+    const header = [...MOISTURE_COLUMNS];
+    expect(rowToMoistureRow(header, moistureRowToCells({ ...row, at: '' }))).toBeNull();
+    expect(rowToMoistureRow(header, moistureRowToCells({ ...row, species: '' }))).toBeNull();
+    const badPct = moistureRowToCells(row).map((v, i) => (header[i] === '含水率%' ? 'abc' : v));
+    expect(rowToMoistureRow(header, badPct)).toBeNull();
+  });
+
+  it('append は moisture タブを指定する', () => {
+    const req = buildAppendMoistureRequest(conn, [row]);
+    expect(JSON.parse(req.body)).toMatchObject({ action: 'append', tab: 'moisture' });
+  });
+
+  it('delete・list も moisture タブを指定できる', () => {
+    expect(JSON.parse(buildDeleteRequest(conn, ['2026-12-18 08:00'], 'moisture').body)).toMatchObject({ tab: 'moisture' });
+    expect(buildListRequest(conn, 'moisture').url).toContain('tab=moisture');
   });
 });
