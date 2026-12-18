@@ -4,15 +4,20 @@ import {
   buildAppendRequest,
   buildDeleteRequest,
   buildListRequest,
+  buildAppendCalibrationRequest,
   buildAppendLoggerRequest,
   buildPingRequest,
   buildSettingsRequest,
+  CALIBRATION_COLUMNS,
+  calibrationRowToCells,
   eventToRow,
   LOGGER_COLUMNS,
   loggerRowToCells,
   newId,
+  rowToCalibrationRow,
   rowToEvent,
   rowToLoggerRow,
+  type CalibrationRow,
   type LoggerRow,
   type PetchkaEvent,
 } from './api';
@@ -202,5 +207,40 @@ describe('logger（SwitchBot）', () => {
   it('append は logger タブを指定する', () => {
     const req = buildAppendLoggerRequest(conn, [row]);
     expect(JSON.parse(req.body)).toMatchObject({ action: 'append', tab: 'logger' });
+  });
+});
+
+describe('calibration（壁ロガーの補正）', () => {
+  const row: CalibrationRow = {
+    at: '2026-12-18 08:00',
+    loggerValue: 44.5,
+    irValue: 45.0,
+    memo: '目地の台座',
+  };
+
+  it('列順はCALIBRATION_COLUMNSのとおり', () => {
+    expect(CALIBRATION_COLUMNS).toEqual(['日時', 'ロガーの値', '放射温度計の値', 'メモ']);
+    expect(calibrationRowToCells(row)).toEqual(['2026-12-18 08:00', 44.5, 45.0, '目地の台座']);
+  });
+
+  it('往復できる', () => {
+    expect(rowToCalibrationRow([...CALIBRATION_COLUMNS], calibrationRowToCells(row))).toEqual(row);
+  });
+
+  it('日時・値が読めない行はnull', () => {
+    const header = [...CALIBRATION_COLUMNS];
+    expect(rowToCalibrationRow(header, calibrationRowToCells({ ...row, at: '' }))).toBeNull();
+    const badLogger = calibrationRowToCells(row).map((v, i) => (header[i] === 'ロガーの値' ? 'abc' : v));
+    expect(rowToCalibrationRow(header, badLogger)).toBeNull();
+  });
+
+  it('append は calibration タブを指定する', () => {
+    const req = buildAppendCalibrationRequest(conn, [row]);
+    expect(JSON.parse(req.body)).toMatchObject({ action: 'append', tab: 'calibration' });
+  });
+
+  it('delete はタブを指定できる（既定はevents）', () => {
+    expect(JSON.parse(buildDeleteRequest(conn, ['x']).body)).toMatchObject({ tab: 'events' });
+    expect(JSON.parse(buildDeleteRequest(conn, ['2026-12-18 08:00'], 'calibration').body)).toMatchObject({ tab: 'calibration' });
   });
 });

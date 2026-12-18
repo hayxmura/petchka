@@ -107,9 +107,15 @@ function cellToPlain_(value) {
   return value;
 }
 
-// id列を持たないタブ（logger）は、この列の組み合わせで重複を見る。
+// id列を持たないタブ（logger, calibration）は、この列の組み合わせで重複を見る。
 var DEDUP_KEYS = {
   logger: ['日時', '機器'],
+  calibration: ['日時'],
+};
+
+// id列を持たないタブの、削除のときに使う列（1列だけ）。
+var KEY_COLUMNS = {
+  calibration: '日時',
 };
 
 function compositeKey_(head, cols, row) {
@@ -230,25 +236,42 @@ function doUpdate_(req) {
   return ok_({ updated: updated, added: appended.length });
 }
 
-/** 消す。行は消さず「削除」の列に印を付けて残す（あとから見返せるように）。 */
+/**
+ * 消す。
+ * 「削除」の列があるタブ（events）は、行は消さず印を付けて残す（あとから見返せるように）。
+ * 無いタブ（calibration）は、KEY_COLUMNSの列（日時）で見つけて行ごと消す。
+ */
 function doDelete_(req) {
-  var sh = sheet_(tabName_(req));
+  var tab = tabName_(req);
+  var sh = sheet_(tab);
   var ids = req.ids || [];
   var head = headerIndex_(sh);
-  if (head['id'] === undefined) return ng_('このタブにはidの列がありません。');
-  if (head['削除'] === undefined) return ng_('このタブには「削除」の列がありません。');
+  var keyName = head['id'] !== undefined ? 'id' : KEY_COLUMNS[tab];
+  if (keyName === undefined || head[keyName] === undefined) {
+    return ng_('このタブには削除に使う列がありません。');
+  }
 
-  var known = idRowMap_(sh, head['id']);
+  var known = idRowMap_(sh, head[keyName]);
   var now = stamp_();
-  var marked = 0;
+  var targetRows = [];
   for (var i = 0; i < ids.length; i++) {
     var row = known[String(ids[i]).trim()];
-    if (!row) continue;
-    sh.getRange(row, head['削除'] + 1).setValue('1');
-    if (head['更新日時'] !== undefined) sh.getRange(row, head['更新日時'] + 1).setValue(now);
-    marked++;
+    if (row) targetRows.push(row);
   }
-  return ok_({ marked: marked });
+
+  if (head['削除'] !== undefined) {
+    for (var j = 0; j < targetRows.length; j++) {
+      sh.getRange(targetRows[j], head['削除'] + 1).setValue('1');
+      if (head['更新日時'] !== undefined) sh.getRange(targetRows[j], head['更新日時'] + 1).setValue(now);
+    }
+  } else {
+    // 行番号がズレないよう、下の行から消す。
+    targetRows.sort(function (a, b) { return b - a; });
+    for (var k = 0; k < targetRows.length; k++) {
+      sh.deleteRow(targetRows[k]);
+    }
+  }
+  return ok_({ marked: targetRows.length });
 }
 
 /** つながるかどうかだけを試す。events に1行書いて、その行をすぐ消す。 */

@@ -200,6 +200,31 @@ export function rowToLoggerRow(header: string[], cells: (string | number)[]): Lo
   };
 }
 
+export type CalibrationRow = {
+  at: string; // JST「2026-12-18 08:00」。1分に1点の前提（重複除去もここで見る）
+  loggerValue: number;
+  irValue: number;
+  memo?: string;
+};
+
+export function calibrationRowToCells(row: CalibrationRow): (string | number)[] {
+  return [cell(row.at), cell(row.loggerValue), cell(row.irValue), cell(row.memo)];
+}
+
+export function rowToCalibrationRow(header: string[], cells: (string | number)[]): CalibrationRow | null {
+  const at = (name: string): string | number | undefined => {
+    const i = header.indexOf(name);
+    return i === -1 ? undefined : cells[i];
+  };
+  const atStr = str(at('日時'));
+  const loggerValue = numOrUndefined(at('ロガーの値'));
+  const irValue = numOrUndefined(at('放射温度計の値'));
+  if (atStr === '' || loggerValue === undefined || irValue === undefined) return null;
+
+  const memo = str(at('メモ'));
+  return { at: atStr, loggerValue, irValue, memo: memo === '' ? undefined : memo };
+}
+
 export type ApiAction = 'ping' | 'append' | 'update' | 'delete' | 'list' | 'settings';
 
 export type PostRequest = {
@@ -251,8 +276,8 @@ export function buildUpdateRequest(conn: Conn, events: PetchkaEvent[]): PostRequ
   return buildPost(conn, { action: 'update', tab: 'events', rows: events.map(eventToRow) });
 }
 
-export function buildDeleteRequest(conn: Conn, ids: string[]): PostRequest {
-  return buildPost(conn, { action: 'delete', tab: 'events', ids });
+export function buildDeleteRequest(conn: Conn, ids: string[], tab: 'events' | 'calibration' = 'events'): PostRequest {
+  return buildPost(conn, { action: 'delete', tab, ids });
 }
 
 /** SwitchBotのCSVをlogger に流し込む。重複除去（日時＋機器）は窓口側で行う。 */
@@ -260,12 +285,17 @@ export function buildAppendLoggerRequest(conn: Conn, rows: LoggerRow[]): PostReq
   return buildPost(conn, { action: 'append', tab: 'logger', rows: rows.map(loggerRowToCells) });
 }
 
+/** 補正の点を1つ記録する。日時が同じ点は窓口側で重複除去される。 */
+export function buildAppendCalibrationRequest(conn: Conn, rows: CalibrationRow[]): PostRequest {
+  return buildPost(conn, { action: 'append', tab: 'calibration', rows: rows.map(calibrationRowToCells) });
+}
+
 function buildGet(conn: Conn, action: ApiAction, extra: Record<string, string> = {}): GetRequest {
   const q = new URLSearchParams({ action, token: conn.token, sheetId: conn.sheetId, ...extra });
   return { url: `${conn.url}?${q.toString()}`, method: 'GET' };
 }
 
-export function buildListRequest(conn: Conn, tab: 'events' | 'logger' = 'events'): GetRequest {
+export function buildListRequest(conn: Conn, tab: 'events' | 'logger' | 'calibration' = 'events'): GetRequest {
   return buildGet(conn, 'list', { tab });
 }
 

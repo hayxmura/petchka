@@ -62,6 +62,18 @@ describe('グラフの系列', () => {
     expect(s.outside).toEqual([{ at: '2026-12-17 12:00', value: -2.0 }]);
   });
 
+  it('壁ロガーは、補正式が無ければ生の値のまま', () => {
+    const withWall = [...logger, log('2026-12-17 08:00', '壁', 44)];
+    const s = buildGraphSeries(events, withWall, start, end);
+    expect(s.wallLogger).toEqual([{ at: '2026-12-17 08:00', value: 44 }]);
+  });
+
+  it('壁ロガーに補正式を当てはめる', () => {
+    const withWall = [...logger, log('2026-12-17 08:00', '壁', 44)];
+    const s = buildGraphSeries(events, withWall, start, end, { a: 2, b: 1 });
+    expect(s.wallLogger).toEqual([{ at: '2026-12-17 08:00', value: 46 }]);
+  });
+
   it('点火・燃え尽きの印を拾う', () => {
     const s = buildGraphSeries(events, logger, start, end);
     expect(s.ignitions).toEqual([{ at: '2026-12-17 07:00', wallC: 42 }]);

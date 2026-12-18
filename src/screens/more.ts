@@ -13,10 +13,22 @@ import {
 import { detectSwitchBotDevice, parseSeedCsv, parseSwitchBotCsv } from '../csvImport';
 import { indexedDbOutbox } from '../db';
 import { enqueueUpdate } from '../queue';
-import { buildAppendLoggerRequest, buildUpdateRequest, type LoggerDevice, type LoggerRow } from '../api';
+import {
+  buildAppendCalibrationRequest,
+  buildAppendLoggerRequest,
+  buildDeleteRequest,
+  buildListRequest,
+  buildUpdateRequest,
+  rowToCalibrationRow,
+  type CalibrationRow,
+  type LoggerDevice,
+  type LoggerRow,
+} from '../api';
+import { fitCalibration } from '../calibrationModel';
 import seedCsv from '../../events_seed.csv?raw';
 
-const SWITCHBOT_DEVICES: LoggerDevice[] = ['①', '②', '③', '④'];
+// 壁ロガーの設置がまだでも、SwitchBotと同じ形のCSVが出せれば「壁」として選べる。
+const SWITCHBOT_DEVICES: LoggerDevice[] = ['①', '②', '③', '④', '壁'];
 
 export const title = 'その他';
 
@@ -344,13 +356,126 @@ function switchBotImportCard(): HTMLElement {
   ]);
 }
 
+function calibrationCard(): HTMLElement {
+  let points: CalibrationRow[] = [];
+
+  const msg = el('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const say = (text: string, ok: boolean) => {
+    msg.className = `msg ${ok ? 'ok' : 'ng'}`;
+    msg.textContent = text;
+  };
+
+  const fitText = el('p', { style: 'margin-top:6px' });
+  const pointList = el('div', { style: 'margin-top:12px;display:flex;flex-direction:column;gap:6px' });
+
+  function refreshFit(): void {
+    const fit = fitCalibration(points);
+    if (!fit) {
+      fitText.textContent = `点不足（あと${Math.max(0, 3 - points.length)}点）。補正なしの値を使います。`;
+      fitText.style.color = 'var(--muted)';
+    } else {
+      fitText.textContent = `壁 ≈ ${fit.a.toFixed(2)} + ${fit.b.toFixed(3)} × ロガーの値（${points.length}点から）`;
+      fitText.style.color = 'var(--accent)';
+    }
+  }
+
+  async function reload(): Promise<void> {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) return;
+    const result = await send(buildListRequest(conn, 'calibration'));
+    if (result.ok && typeof result.data === 'object' && result.data !== null) {
+      const d = result.data as { header?: unknown; rows?: unknown };
+      if (Array.isArray(d.header) && Array.isArray(d.rows)) {
+        const header = d.header as string[];
+        points = (d.rows as (string | number)[][])
+          .map((r) => rowToCalibrationRow(header, r))
+          .filter((r): r is CalibrationRow => r !== null)
+          .sort((a, b) => a.at.localeCompare(b.at));
+      }
+    }
+    drawPoints();
+    refreshFit();
+  }
+
+  function drawPoints(): void {
+    while (pointList.firstChild) pointList.firstChild.remove();
+    for (const p of points) {
+      const delButton = el('button', { class: 'quiet', type: 'button', text: '削除' });
+      delButton.addEventListener('click', async () => {
+        const conn = readConn(window.localStorage);
+        delButton.disabled = true;
+        const result = await send(buildDeleteRequest(conn, [p.at], 'calibration'));
+        if (result.ok) {
+          await reload();
+        } else {
+          say(`削除できませんでした：${result.message}`, false);
+          delButton.disabled = false;
+        }
+      });
+      pointList.append(
+        el('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px' }, [
+          el('span', { text: `${p.at}　ロガー${p.loggerValue}℃／放射${p.irValue}℃${p.memo ? `　${p.memo}` : ''}` }),
+          delButton,
+        ]),
+      );
+    }
+  }
+
+  const loggerInput = el('input', { type: 'number', inputmode: 'decimal', placeholder: 'ロガーの値(℃)' });
+  const irInput = el('input', { type: 'number', inputmode: 'decimal', placeholder: '放射温度計の値(℃)' });
+  const memoInput = el('input', { type: 'text', placeholder: 'メモ（任意）' });
+  const addButton = el('button', { class: 'primary', type: 'button', text: '記録する' });
+
+  addButton.addEventListener('click', async () => {
+    const conn = readConn(window.localStorage);
+    if (!isConfigured(conn)) {
+      say('先に接続設定をすませてください。', false);
+      return;
+    }
+    const loggerValue = Number(loggerInput.value);
+    const irValue = Number(irInput.value);
+    if (loggerInput.value === '' || irInput.value === '' || Number.isNaN(loggerValue) || Number.isNaN(irValue)) {
+      say('ロガーの値と放射温度計の値を両方入れてください。', false);
+      return;
+    }
+
+    addButton.disabled = true;
+    const row: CalibrationRow = { at: nowStamp(), loggerValue, irValue, memo: memoInput.value || undefined };
+    const result = await send(buildAppendCalibrationRequest(conn, [row]));
+    addButton.disabled = false;
+
+    if (result.ok) {
+      loggerInput.value = '';
+      irInput.value = '';
+      memoInput.value = '';
+      say('記録しました。', true);
+      await reload();
+    } else {
+      say(`記録できませんでした：${result.message}`, false);
+    }
+  });
+
+  void reload();
+
+  return el('div', { class: 'card' }, [
+    el('h2', { text: '壁ロガーの補正' }),
+    el('p', { text: '同じ瞬間に測った、ロガーの値と放射温度計の値を記録します。点が増えるほど補正式が安定します。' }),
+    el('div', { class: 'row', style: 'margin-top:12px' }, [loggerInput, irInput]),
+    memoInput,
+    el('div', { class: 'row', style: 'margin-top:12px' }, [addButton]),
+    fitText,
+    pointList,
+    msg,
+  ]);
+}
+
 export function render(): HTMLElement {
   return el('div', { class: 'body' }, [
     connForm(),
     seedImportCard(),
     switchBotImportCard(),
+    calibrationCard(),
     laterRow('含水率を記録', '樹種・％・メモ。割った断面の中央で測る（20%以下が目安）。', '段階6で作ります'),
-    laterRow('壁ロガーの補正', 'ロガーの値と放射温度計の値を並べて、補正式を作る。', '段階4で作ります'),
     laterRow('ルール', '1回の上限、壁の警告、点火の合図など。値はスプレッドシートの settings から読む。', '段階6で作ります'),
     laterRow('書き出し', '出来事をCSVで保存。', '段階6で作ります'),
     el('p', { class: 'safety', text: 'このアプリは記録と判断の補助です。安全装置ではありません。ダンパーを閉めてよいかは、炎がないこと・熾火をかき混ぜても青い炎が出ないことを、必ず自分の目で確かめてください。' }),

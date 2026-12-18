@@ -4,6 +4,7 @@
 // タイムゾーンの落とし穴を、ここでは最初から避けるため）。
 
 import type { EventKind, LoggerDevice, LoggerRow, PetchkaEvent, WoodAccuracy } from './api';
+import { applyCalibration, type CalibrationFit } from './calibrationModel';
 
 export type RangeDays = 1 | 3 | 7;
 
@@ -38,7 +39,8 @@ export type TempPoint = { at: string; value: number };
 export type EventMark = { at: string; wallC?: number };
 
 export type GraphSeries = {
-  wallPoints: TempPoint[];
+  wallPoints: TempPoint[]; // 壁（手測り、events由来）
+  wallLogger: TempPoint[]; // 壁（ロガー、補正式があてはめ済み）
   device1: TempPoint[]; // ①
   outside: TempPoint[]; // ④（外気）
   ignitions: EventMark[];
@@ -52,7 +54,13 @@ function byDevice(logger: LoggerRow[], device: LoggerDevice, start: string, end:
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 
-export function buildGraphSeries(events: PetchkaEvent[], logger: LoggerRow[], start: string, end: string): GraphSeries {
+export function buildGraphSeries(
+  events: PetchkaEvent[],
+  logger: LoggerRow[],
+  start: string,
+  end: string,
+  wallFit?: CalibrationFit,
+): GraphSeries {
   const live = events.filter((e) => !e.deleted && withinRange(e.at, start, end));
 
   const wallPoints = live
@@ -70,8 +78,11 @@ export function buildGraphSeries(events: PetchkaEvent[], logger: LoggerRow[], st
     .map((e) => ({ at: e.at, wallC: e.wallC }))
     .sort((a, b) => a.at.localeCompare(b.at));
 
+  const wallLogger = byDevice(logger, '壁', start, end).map((p) => ({ at: p.at, value: applyCalibration(wallFit, p.value) }));
+
   return {
     wallPoints,
+    wallLogger,
     device1: byDevice(logger, '①', start, end),
     outside: byDevice(logger, '④', start, end),
     ignitions,

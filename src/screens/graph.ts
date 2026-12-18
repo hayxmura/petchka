@@ -1,8 +1,9 @@
 import { el, clear } from '../dom';
 import { isConfigured, readConn } from '../settings';
-import { buildListRequest, rowToEvent, rowToLoggerRow, send } from '../api';
-import type { LoggerRow, PetchkaEvent } from '../api';
+import { buildListRequest, rowToCalibrationRow, rowToEvent, rowToLoggerRow, send } from '../api';
+import type { CalibrationRow, LoggerRow, PetchkaEvent } from '../api';
 import { readCachedSettings, refreshSettings, peakWarnC } from '../remoteSettings';
+import { fitCalibration } from '../calibrationModel';
 import { buildGraphSeries, rangeStartAt, summarizeRange, timeValue, type GraphSeries, type RangeDays, type RangeSummary } from '../graphModel';
 
 export const title = 'グラフ';
@@ -14,6 +15,7 @@ const PAD = { left: 34, right: 8, top: 12, bottom: 22 };
 
 const COLOR = {
   wall: '#f3ede4',
+  wallLogger: '#f3ede4',
   device1: '#e8743b',
   outside: '#5b9bd5',
   border: '#3a362f',
@@ -34,7 +36,8 @@ function nowStamp(d: Date = new Date()): string {
 }
 
 function buildChart(series: GraphSeries, start: string, end: string, peak: number | undefined): HTMLElement {
-  const hasAny = series.wallPoints.length > 0 || series.device1.length > 0 || series.outside.length > 0;
+  const hasAny =
+    series.wallPoints.length > 0 || series.wallLogger.length > 0 || series.device1.length > 0 || series.outside.length > 0;
   if (!hasAny) {
     return el('div', { class: 'todo', text: 'まだこの期間のデータがありません。' });
   }
@@ -42,6 +45,7 @@ function buildChart(series: GraphSeries, start: string, end: string, peak: numbe
   const refLines = [42, peak ?? 60];
   const allValues = [
     ...series.wallPoints.map((p) => p.value),
+    ...series.wallLogger.map((p) => p.value),
     ...series.device1.map((p) => p.value),
     ...series.outside.map((p) => p.value),
     ...refLines,
@@ -85,6 +89,7 @@ function buildChart(series: GraphSeries, start: string, end: string, peak: numbe
 
   linePath(series.outside, COLOR.outside);
   linePath(series.device1, COLOR.device1);
+  linePath(series.wallLogger, COLOR.wallLogger);
 
   for (const p of series.wallPoints) {
     svg.append(svgEl('circle', { cx: x(p.at), cy: y(p.value), r: 3, fill: COLOR.wall }));
@@ -118,18 +123,17 @@ function buildChart(series: GraphSeries, start: string, end: string, peak: numbe
   return el('div', { class: 'card' }, [svg]);
 }
 
-function legend(): HTMLElement {
+function legend(series: GraphSeries): HTMLElement {
   function item(color: string, label: string, shape: 'line' | 'dot' = 'line'): HTMLElement {
     const mark = el('span', {
       style: `display:inline-block;width:14px;height:${shape === 'dot' ? '14px' : '3px'};border-radius:${shape === 'dot' ? '7px' : '2px'};background:${color};vertical-align:middle;margin-right:6px`,
     });
     return el('span', { style: 'display:inline-flex;align-items:center;font-size:13px;color:var(--muted);margin-right:14px' }, [mark, label]);
   }
-  return el('div', { style: 'margin-top:8px' }, [
-    item(COLOR.wall, '壁（手測り）', 'dot'),
-    item(COLOR.device1, '①ソファー裏'),
-    item(COLOR.outside, '外気（④）'),
-  ]);
+  const items = [item(COLOR.wall, '壁（手測り）', 'dot')];
+  if (series.wallLogger.length > 0) items.push(item(COLOR.wallLogger, '壁（ロガー）'));
+  items.push(item(COLOR.device1, '①ソファー裏'), item(COLOR.outside, '外気（④）'));
+  return el('div', { style: 'margin-top:8px' }, items);
 }
 
 function summaryCard(summary: RangeSummary): HTMLElement {
@@ -155,14 +159,16 @@ export function render(): HTMLElement {
   const container = el('div', { class: 'body' });
   let events: PetchkaEvent[] = [];
   let logger: LoggerRow[] = [];
+  let calibration: CalibrationRow[] = [];
   let settings = readCachedSettings(window.localStorage);
   let days: RangeDays = 1;
   let lastError: string | undefined;
 
   async function load(): Promise<void> {
-    const [evRes, logRes] = await Promise.all([
+    const [evRes, logRes, calRes] = await Promise.all([
       send(buildListRequest(conn, 'events')),
       send(buildListRequest(conn, 'logger')),
+      send(buildListRequest(conn, 'calibration')),
     ]);
 
     if (evRes.ok && typeof evRes.data === 'object' && evRes.data !== null) {
@@ -188,6 +194,17 @@ export function render(): HTMLElement {
     } else if (!logRes.ok) {
       lastError = lastError ?? logRes.message;
     }
+
+    if (calRes.ok && typeof calRes.data === 'object' && calRes.data !== null) {
+      const d = calRes.data as { header?: unknown; rows?: unknown };
+      if (Array.isArray(d.header) && Array.isArray(d.rows)) {
+        const header = d.header as string[];
+        calibration = (d.rows as (string | number)[][])
+          .map((r) => rowToCalibrationRow(header, r))
+          .filter((r): r is CalibrationRow => r !== null);
+      }
+    }
+    // calibrationが取れなくても、壁ロガーは未補正の値で見せればよいので致命的ではない（lastErrorにはしない）。
   }
 
   function draw(): void {
@@ -211,11 +228,12 @@ export function render(): HTMLElement {
 
     const end = nowStamp();
     const start = rangeStartAt(end, days);
-    const series = buildGraphSeries(events, logger, start, end);
+    const wallFit = fitCalibration(calibration);
+    const series = buildGraphSeries(events, logger, start, end, wallFit);
     const summary = summarizeRange(events, logger, start, end);
 
     container.append(buildChart(series, start, end, peakWarnC(settings)));
-    container.append(legend());
+    container.append(legend(series));
     container.append(summaryCard(summary));
   }
 
