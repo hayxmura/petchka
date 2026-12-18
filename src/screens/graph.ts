@@ -1,6 +1,6 @@
 import { el, clear } from '../dom';
 import { isConfigured, readConn } from '../settings';
-import { buildListRequest, rowToCalibrationRow, rowToEvent, rowToLoggerRow, send } from '../api';
+import { buildListRequest, LOGGER_DEVICE_LABELS, rowToCalibrationRow, rowToEvent, rowToLoggerRow, send } from '../api';
 import type { CalibrationRow, LoggerRow, PetchkaEvent } from '../api';
 import { readCachedSettings, refreshSettings, peakWarnC } from '../remoteSettings';
 import { fitCalibration } from '../calibrationModel';
@@ -132,7 +132,7 @@ function legend(series: GraphSeries): HTMLElement {
   }
   const items = [item(COLOR.wall, '壁（手測り）', 'dot')];
   if (series.wallLogger.length > 0) items.push(item(COLOR.wallLogger, '壁（ロガー）'));
-  items.push(item(COLOR.device1, '①ソファー裏'), item(COLOR.outside, '外気（④）'));
+  items.push(item(COLOR.device1, LOGGER_DEVICE_LABELS['①']), item(COLOR.outside, LOGGER_DEVICE_LABELS['④']));
   return el('div', { style: 'margin-top:8px' }, items);
 }
 

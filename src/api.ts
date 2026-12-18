@@ -159,6 +159,15 @@ export function rowToEvent(header: string[], row: (string | number)[]): PetchkaE
 export type LoggerDevice = '壁' | '①' | '②' | '③' | '④';
 const LOGGER_DEVICES: LoggerDevice[] = ['壁', '①', '②', '③', '④'];
 
+/** 画面に出す名前（SPEC §3のとおり）。スプレッドシートに書く値は①〜④・壁のまま変えない。 */
+export const LOGGER_DEVICE_LABELS: Record<LoggerDevice, string> = {
+  壁: '壁',
+  '①': '①ソファー裏',
+  '②': '②パントリー',
+  '③': '③天井',
+  '④': '④屋外日陰',
+};
+
 export type LoggerRow = {
   at: string; // JST「2026-12-05 00:00」
   device: LoggerDevice;

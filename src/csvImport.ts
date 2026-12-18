@@ -15,9 +15,13 @@ function oneOf<T extends string>(v: string, options: readonly T[]): T | undefine
   return (options as readonly string[]).includes(v) ? (v as T) : undefined;
 }
 
-/** 空欄は空文字で返る前提の素朴なCSV分解。events_seed.csvに引用符やコンマを含む欄は無い。 */
+/**
+ * 素朴なCSV分解。コンマで割って、各欄を囲むダブルクォートがあれば外す
+ * （SwitchBotのCSVは、機種によって `"2026-12-10 00:00:48"` のように全欄を
+ * クォートで囲む形で書き出されることがある）。欄の中にコンマを含む値は無い前提。
+ */
 function splitCsvLine(line: string): string[] {
-  return line.split(',').map((s) => s.trim());
+  return line.split(',').map((s) => s.trim().replace(/^"(.*)"$/, '$1'));
 }
 
 export type SeedParseError = { line: number; raw: string; reason: string };
@@ -178,7 +182,7 @@ export function parseSwitchBotCsv(
   if (lines.length === 0) return { rows, errors, device };
 
   const header = splitCsvLine(lines[0] as string);
-  const isHeader = header[0] === 'timestamp';
+  const isHeader = header[0]?.toLowerCase() === 'timestamp';
   const dataLines = isHeader ? lines.slice(1) : lines;
 
   for (let i = 0; i < dataLines.length; i++) {

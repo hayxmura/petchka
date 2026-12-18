@@ -211,4 +211,18 @@ describe('SwitchBotのCSV', () => {
     expect(errors[0]?.reason).toContain('日時');
     expect(errors[1]?.reason).toContain('温度');
   });
+
+  it('全欄がダブルクォートで囲まれた形式（壁ロガーの機種）も読める', () => {
+    const quoted = [
+      '"Timestamp","Temperature_Celsius(°C)","Relative_Humidity(%)","Absolute_Humidity(g/m³)","DPT_Celsius(°C)","VPD(kPa)"',
+      '"2026-12-10 00:00:48","27.0","36","9.3","10.7","2.28"',
+      '"2026-12-10 00:15:48","26.8","36","9.2","10.5","2.26"',
+    ].join('\n');
+    const { rows, errors } = parseSwitchBotCsv(quoted, '蓄熱壁_data.csv', IMPORTED_AT, '壁');
+    expect(errors).toEqual([]);
+    expect(rows).toEqual([
+      { at: '2026-12-10 00:00', device: '壁', tempC: 27.0, humidity: 36, sourceFile: '蓄熱壁_data.csv', importedAt: IMPORTED_AT },
+      { at: '2026-12-10 00:15', device: '壁', tempC: 26.8, humidity: 36, sourceFile: '蓄熱壁_data.csv', importedAt: IMPORTED_AT },
+    ]);
+  });
 });

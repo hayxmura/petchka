@@ -19,6 +19,7 @@ import {
   buildDeleteRequest,
   buildListRequest,
   buildUpdateRequest,
+  LOGGER_DEVICE_LABELS,
   rowToCalibrationRow,
   type CalibrationRow,
   type LoggerDevice,
@@ -267,7 +268,7 @@ function switchBotImportCard(): HTMLElement {
     }) as HTMLSelectElement;
     select.append(el('option', { value: '', text: p.device ? '（変える）' : '機器を選ぶ' }));
     for (const d of SWITCHBOT_DEVICES) {
-      const opt = el('option', { value: d, text: d }) as HTMLOptionElement;
+      const opt = el('option', { value: d, text: LOGGER_DEVICE_LABELS[d] }) as HTMLOptionElement;
       if (p.device === d) opt.selected = true;
       select.append(opt);
     }
